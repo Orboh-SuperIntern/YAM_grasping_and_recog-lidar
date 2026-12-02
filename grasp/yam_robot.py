@@ -93,6 +93,12 @@ class YamArm:
                 print(f"[yam] start-up failed ({str(e).splitlines()[0][:100]}): retry {k + 2}/{tries} in 2 s", flush=True)
                 time.sleep(2.0)
         arm = cls(robot)
+        g = arm.gripper()
+        if not sim and np.isfinite(g) and not (-0.1 <= g <= 1.1):
+            robot.close()
+            raise RuntimeError(f"gripper reads {g:.2f} (should be 0..1): its limits do not match the motor's frame, and "
+                               "commanding it would stall it against its end stop and overheat it. Unset GRASP_GRIPPER_LIMITS "
+                               "so i2rt calibrates it")
         try:
             lim = robot.get_robot_info().get("gripper_limits")
             if lim is not None and not os.environ.get("GRASP_GRIPPER_LIMITS"):

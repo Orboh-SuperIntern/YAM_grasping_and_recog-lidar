@@ -82,9 +82,29 @@ def main(argv=None) -> int:
         print("[run] plan.json has no place pose (grasp/tools/plan_place.py): the object will be lifted and brought back")
 
     arm = None
+    rec_dir, cams = None, []
+    if a.go and not a.sim and not a.no_record:
+        # dataset: cameras record in their own processes, started BEFORE the robot so their start-up load never
+        # overlaps i2rt's control loop (2026-12-02: in-process recording stalled it and tripped the motor watchdog)
+        from grasp import recorder
+        rec_dir = os.path.join(a.cap_dir, "exec")
+        k = 2
+        while os.path.exists(rec_dir):
+            rec_dir = os.path.join(a.cap_dir, f"exec_{k}"); k += 1
+        cams = recorder.start_cameras(rec_dir)
+        t_w = time.time()
+        while time.time() - t_w < 15 and not all(c.n > 0 or c.error for c in cams):
+            time.sleep(0.2)
+        print(f"[run] recording to {rec_dir}: " + ", ".join(f"{c.name} {'streaming' if c.n else 'NOT streaming'}" for c in cams),
+              flush=True)
     if a.go or a.sim:
         from grasp.yam_robot import YamArm
-        arm = YamArm.connect(a.channel, sim=a.sim)
+        try:
+            arm = YamArm.connect(a.channel, sim=a.sim)
+        except BaseException:
+            for c in cams:
+                c.stop()
+            raise
         q_start = arm.q()
     else:
         q_start = np.deg2rad(armcfg.parse_q(a.start) or armcfg.rest_deg())
@@ -115,6 +135,8 @@ def main(argv=None) -> int:
             q = qt
     except Blocked as e:
         print(e)
+        for c in cams:
+            c.stop()
         if arm is not None:
             shutdown(arm, q_rest, sim=a.sim)
         return 3
@@ -129,16 +151,8 @@ def main(argv=None) -> int:
         return 0
 
     from grasp.yam_robot import MotionAborted
-    rec_dir, cams = None, []
-    if not a.sim and not a.no_record:  # dataset: cameras + motor log during the motion (grasp/recorder.py)
-        from grasp import recorder
-        rec_dir = os.path.join(a.cap_dir, "exec")
-        k = 2
-        while os.path.exists(rec_dir):
-            rec_dir = os.path.join(a.cap_dir, f"exec_{k}"); k += 1
-        cams = recorder.start_cameras(rec_dir)
+    if rec_dir is not None:
         arm.start_mcap()
-        time.sleep(1.0)  # let the cameras start streaming before the arm moves
     t0 = time.time()
     rc = 0
     g_hold = None
@@ -209,6 +223,12 @@ def shutdown(arm, q_rest, sim: bool = False, tol_deg: float = 4.0) -> None:
         except EOFError:
             print("[run] no terminal to confirm: keeping gravity compensation for 60 s, then releasing", file=sys.stderr, flush=True)
             time.sleep(60)
+    elif not sim:
+        # leave the gripper closed: a fully open gripper (-5 rad) starts the next run in a 2-pi-shifted frame
+        try:
+            arm.set_gripper(grip.CLOSE, 0.8, "close before release")
+        except Exception as e:  # noqa: BLE001
+            print(f"[run] could not close the gripper before release: {e}", flush=True)
     arm.close()
 
 

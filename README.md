@@ -76,6 +76,9 @@ JetPack 7 (L4T R39.2), Ubuntu 24.04, CUDA 13.2, Python 3.12, 64 GB. Repo at `~/p
 - Measured: GraspGenX 600 grasps in 2.0 s; plan.py incl. IK 5.7 s; tests 22/22.
 - Hardware: the YAM's USB-CAN adapter and the RealSense must be plugged into the Orin. Its own `can0`/`can1` are
   the SoC's CAN controllers (need an external transceiver); the candleLight USB adapter shows up as another `canN`.
+- **After every boot: `sudo jetson_clocks`** (locks the CPU at 2.2 GHz). Without it i2rt's control loop ran at ~90 Hz
+  and stalled under load until the motors' communication watchdog tripped ('loss communication'); with it 259 Hz.
+- After a USB replug the CAN adapter comes back DOWN; grasp/yam_robot.py brings it up (passwordless sudo on the Orin).
 - From the PC: USB link `orin-usb` (NetworkManager, DHCP from the Orin) → `ssh orboh@192.168.55.1`.
 
 ## Bring-up (in this order; the arm moves only in steps 4, 5 and 7)

@@ -17,7 +17,6 @@ from __future__ import annotations
 import json
 import os
 import subprocess
-import threading
 import time
 
 import numpy as np
@@ -26,70 +25,87 @@ REPO = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 INDEX = os.path.join(REPO, "grasp", "runs", "dataset.jsonl")
 
 
+def _record(name: str, serial: str, out_dir: str, fps: int, w: int, h: int, stop_evt, n_frames, err_q) -> None:
+    """Child process: colour mp4 + depth stack of one RealSense until stop_evt is set."""
+    import cv2
+    import pyrealsense2 as rs
+    try:
+        os.nice(10)  # never compete with the robot's control loop
+    except OSError:
+        pass
+    try:
+        pipe = rs.pipeline(); cfg = rs.config()
+        cfg.enable_device(serial)
+        cfg.enable_stream(rs.stream.color, w, h, rs.format.bgr8, fps)
+        cfg.enable_stream(rs.stream.depth, w, h, rs.format.z16, fps)
+        prof = pipe.start(cfg)
+    except Exception as e:  # noqa: BLE001  recording must never stop the robot run
+        err_q.put(f"{type(e).__name__}: {e}")
+        return
+    try:
+        scale = prof.get_device().first_depth_sensor().get_depth_scale()
+        i = prof.get_stream(rs.stream.color).as_video_stream_profile().intrinsics
+        K = np.array([[i.fx, 0, i.ppx], [0, i.fy, i.ppy], [0, 0, 1.0]])
+        align = rs.align(rs.stream.color)
+        vw = cv2.VideoWriter(os.path.join(out_dir, f"{name}_color.mp4"), cv2.VideoWriter_fourcc(*"mp4v"), fps, (w, h))
+        depth, t_host, t_dev = [], [], []
+        while not stop_evt.is_set():
+            try:
+                fs = align.process(pipe.wait_for_frames(2000))
+            except RuntimeError:
+                continue
+            c, d = fs.get_color_frame(), fs.get_depth_frame()
+            if not c or not d:
+                continue
+            vw.write(np.asanyarray(c.get_data()))
+            depth.append(np.asanyarray(d.get_data()).copy())
+            t_host.append(time.time()); t_dev.append(c.get_timestamp())
+            n_frames.value += 1
+        vw.release()
+        if depth:
+            np.savez_compressed(os.path.join(out_dir, f"{name}_depth.npz"), depth=np.stack(depth), t_host=np.array(t_host),
+                                t_device=np.array(t_dev), K=K, depth_scale=scale, serial=serial)
+    except Exception as e:  # noqa: BLE001
+        err_q.put(f"{type(e).__name__}: {e}")
+    finally:
+        try:
+            pipe.stop()
+        except Exception:  # noqa: BLE001
+            pass
+
+
 class CameraRecorder:
-    """Colour mp4 + depth stack of one RealSense in a background thread."""
+    """Records one RealSense in a SEPARATE PROCESS. 2026-12-02: recording in threads of the executor's own process
+    stalled i2rt's control loop for 50-60 ms (GIL), the motors' communication watchdog tripped ('loss communication')
+    and the robot stopped twice before moving."""
 
     def __init__(self, name: str, serial: str, out_dir: str, fps: int = 15, w: int = 640, h: int = 480):
-        self.name, self.serial, self.out_dir, self.fps, self.w, self.h = name, serial, out_dir, fps, w, h
+        import multiprocessing as mp
+        self.name, self.serial, self.out_dir = name, serial, out_dir
+        ctx = mp.get_context("spawn")
+        self._stop = ctx.Event()
+        self._n = ctx.Value("i", 0)
+        self._err = ctx.Queue()
+        self._p = ctx.Process(target=_record, args=(name, serial, out_dir, fps, w, h, self._stop, self._n, self._err),
+                              name=f"rec_{name}", daemon=True)
         self.error = None
-        self.n = 0
-        self._stop = threading.Event()
-        self._th = None
+
+    @property
+    def n(self) -> int:
+        return int(self._n.value)
 
     def start(self):
-        self._th = threading.Thread(target=self._run, name=f"rec_{self.name}", daemon=True)
-        self._th.start()
+        self._p.start()
         return self
 
-    def _run(self):
-        import cv2
-        import pyrealsense2 as rs
-        try:
-            pipe = rs.pipeline(); cfg = rs.config()
-            cfg.enable_device(self.serial)
-            cfg.enable_stream(rs.stream.color, self.w, self.h, rs.format.bgr8, self.fps)
-            cfg.enable_stream(rs.stream.depth, self.w, self.h, rs.format.z16, self.fps)
-            prof = pipe.start(cfg)
-        except Exception as e:  # noqa: BLE001  recording must never stop the robot run
-            self.error = f"{type(e).__name__}: {e}"
-            return
-        try:
-            scale = prof.get_device().first_depth_sensor().get_depth_scale()
-            i = prof.get_stream(rs.stream.color).as_video_stream_profile().intrinsics
-            K = np.array([[i.fx, 0, i.ppx], [0, i.fy, i.ppy], [0, 0, 1.0]])
-            align = rs.align(rs.stream.color)
-            vw = cv2.VideoWriter(os.path.join(self.out_dir, f"{self.name}_color.mp4"), cv2.VideoWriter_fourcc(*"mp4v"),
-                                 self.fps, (self.w, self.h))
-            depth, t_host, t_dev = [], [], []
-            while not self._stop.is_set():
-                try:
-                    fs = align.process(pipe.wait_for_frames(2000))
-                except RuntimeError:
-                    continue
-                c, d = fs.get_color_frame(), fs.get_depth_frame()
-                if not c or not d:
-                    continue
-                vw.write(np.asanyarray(c.get_data()))
-                depth.append(np.asanyarray(d.get_data()).copy())
-                t_host.append(time.time()); t_dev.append(c.get_timestamp())
-                self.n += 1
-            vw.release()
-            if depth:
-                np.savez_compressed(os.path.join(self.out_dir, f"{self.name}_depth.npz"), depth=np.stack(depth),
-                                    t_host=np.array(t_host), t_device=np.array(t_dev), K=K, depth_scale=scale,
-                                    serial=self.serial)
-        except Exception as e:  # noqa: BLE001
-            self.error = f"{type(e).__name__}: {e}"
-        finally:
-            try:
-                pipe.stop()
-            except Exception:  # noqa: BLE001
-                pass
-
-    def stop(self, timeout: float = 60.0):
+    def stop(self, timeout: float = 90.0):
         self._stop.set()
-        if self._th is not None:
-            self._th.join(timeout)
+        self._p.join(timeout)
+        if self._p.is_alive():
+            self._p.terminate()
+            self.error = "recorder did not stop in time"
+        while not self._err.empty():
+            self.error = self._err.get_nowait()
 
 
 def start_cameras(out_dir: str) -> list:
