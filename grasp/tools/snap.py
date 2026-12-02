@@ -286,9 +286,18 @@ def pick_target(a, img, depth, K, tbc, d):
         ok = valid & (h > a.plane_dist) & (h < a.hmax)
         if ok.sum() >= max(60, 0.25 * m.sum()):
             pts, src = P[ok], "depth"
-        elif valid.sum() >= 0.5 * m.sum():  # 深度はあるのに、床の上の高さの範囲に点が足りない（--hmax より高い物・腕など）
+        elif valid.sum() >= 0.5 * m.sum() and not (2 * a.plane_dist < np.percentile(h[valid], 90) < a.hmax):
+            # 深度はあるのに、床の上の高さの範囲に点が足りない（--hmax より高い物・腕など）
             _why(i, f"height (ok {int(ok.sum())}/{int(m.sum())} px between {a.plane_dist}..{a.hmax} m)")
             continue
+        elif valid.sum() >= 0.5 * m.sum():
+            # 2026-12-02 (YAM): shiny top (aluminium bar): most pixels read the table or reflections far below it
+            # (hole filling paints them in, so the no-depth branch below never runs), but the top 10 % stand clearly
+            # above the table. Treat it as an object of that height: the mask's pixels on the table plane raised by it.
+            top_h = float(np.percentile(h[valid], 90))
+            ray = np.stack([(uu - K[0, 2]) / K[0, 0], (vv - K[1, 2]) / K[1, 1], np.ones(len(uu))], 1)
+            t = (top_h - dd) / (ray @ n)
+            pts = ray * t[:, None]; pts, src = pts[t > 0], f"plane+{top_h * 1000:.0f}mm (shiny)"
         else:  # shiny/no-depth top: rays through the mask pixels onto the floor plane raised by the assumed height
             ray = np.stack([(uu - K[0, 2]) / K[0, 0], (vv - K[1, 2]) / K[1, 1], np.ones(len(uu))], 1)
             t = (a.obj_height - dd) / (ray @ n)

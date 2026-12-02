@@ -22,6 +22,21 @@ STOP_FILE = os.path.expanduser(os.environ.get("GRASP_STOP_FILE", "~/grasp_runs/S
 RATE_HZ = 100.0
 
 
+def ensure_can_up(channel: str, bitrate: int = 1000000) -> None:
+    """A USB-CAN adapter that re-enumerates (cable / USB replug) comes back DOWN, and i2rt then reports the first motor
+    as unreadable (2026-12-02). Bring it up (needs passwordless sudo, as on the Orin) or say clearly what to run."""
+    import subprocess
+    p = f"/sys/class/net/{channel}/operstate"
+    if not os.path.exists(p):
+        raise RuntimeError(f"CAN interface {channel} does not exist (adapter unplugged / renamed?): ip -br link | grep can")
+    if open(p).read().strip() in ("up", "unknown"):
+        return
+    cmd = ["sudo", "-n", "ip", "link", "set", channel, "up", "type", "can", "bitrate", str(bitrate)]
+    if subprocess.run(cmd, capture_output=True).returncode != 0 or open(p).read().strip() not in ("up", "unknown"):
+        raise RuntimeError(f"CAN interface {channel} is DOWN: sudo ip link set {channel} up type can bitrate {bitrate}")
+    print(f"[yam] {channel} was down: brought it up at {bitrate} bit/s", flush=True)
+
+
 def gripper_model_mass(gripper_type) -> float:
     """Mass of the gripper's root body in i2rt's MJCF (linear_4310: 0.553219 kg)."""
     import xml.etree.ElementTree as ET
@@ -50,6 +65,8 @@ class YamArm:
         from i2rt.robots.utils import ArmType, GripperType
 
         channel = channel or os.environ.get("GRASP_CAN_CHANNEL", "can0")
+        if not sim:
+            ensure_can_up(channel)
         kw = {}
         extra = float(os.environ.get("GRASP_EE_EXTRA_MASS", "0") or 0)
         if extra:

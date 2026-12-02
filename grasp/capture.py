@@ -33,13 +33,32 @@ def capture(serial: str = CHEST_SERIAL, w: int = 640, h: int = 480, fps: int = 3
     2026-11-22 21:41: since a third RealSense (right wrist D405) was plugged in, some chest captures came back with
     more than half of the depth at 65.5 m (an invalid frame): every capture is checked and taken again (up to `tries`)."""
     for k in range(tries):
-        out = _capture_once(serial, w, h, fps, warmup, temporal_frames, preset, hole_fill)
+        try:
+            out = _capture_once(serial, w, h, fps, warmup, temporal_frames, preset, hole_fill)
+        except RuntimeError as e:
+            # 2026-12-02 (Orin): after another process holding the camera was killed, the D435i refused the 640x480
+            # mode / sent no frames until a hardware reset
+            if k == tries - 1:
+                raise
+            print(f"[capture] camera error ({str(e).strip().splitlines()[0][:80]}): hardware reset and retry", flush=True)
+            hardware_reset(serial)
+            continue
         d = out[1]; v = d[d > 0]
         bad = float((v > 5.0).mean()) if len(v) else 1.0
         if bad < 0.05 and len(v) > 0.3 * d.size:
             return out
         print(f"[capture] depth frame looks broken ({bad*100:.0f} % beyond 5 m, {len(v)/d.size*100:.0f} % valid): again ({k + 1}/{tries})", flush=True)
     raise SystemExit("[capture] the depth stays broken: check the camera cable / USB")
+
+
+def hardware_reset(serial: str = "", wait_s: float = 8.0) -> None:
+    """Reboot the RealSense (no motion; ~5 s until it enumerates again)."""
+    import pyrealsense2 as rs
+    for d in rs.context().devices:
+        if not serial or d.get_info(rs.camera_info.serial_number) == serial:
+            d.hardware_reset()
+            break
+    time.sleep(wait_s)
 
 
 def _capture_once(serial, w, h, fps, warmup, temporal_frames, preset, hole_fill):

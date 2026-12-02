@@ -249,12 +249,20 @@ def main() -> int:
             else:
                 self.send_error(404)
 
+    import signal
+    signal.signal(signal.SIGTERM, signal.default_int_handler)  # pkill → stop the camera cleanly (a killed stream left
+    signal.signal(signal.SIGINT, signal.default_int_handler)   # the D435i needing a hardware reset, 2026-12-02)
     srv = ThreadingHTTPServer(("0.0.0.0", a.port), H)
     print(f"[live] http://0.0.0.0:{a.port}  (from the PC: http://192.168.55.1:{a.port})", flush=True)
     try:
         srv.serve_forever()
     except KeyboardInterrupt:
         pass
+    finally:
+        try:
+            cam.pipe.stop()
+        except Exception:  # noqa: BLE001
+            pass
     return 0
 
 
