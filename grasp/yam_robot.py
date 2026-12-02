@@ -79,8 +79,19 @@ class YamArm:
         lim = os.environ.get("GRASP_GRIPPER_LIMITS")
         if lim:
             kw["gripper_limits_override"] = np.array([float(v) for v in lim.split(",")])
-        robot = get_yam_robot(channel=channel, arm_type=ArmType.YAM, gripper_type=GripperType.LINEAR_4310,
-                              zero_gravity_mode=gravity_comp, sim=sim, **kw)
+        tries = 1 if sim else int(os.environ.get("GRASP_CONNECT_TRIES", "3"))
+        for k in range(tries):
+            try:
+                robot = get_yam_robot(channel=channel, arm_type=ArmType.YAM, gripper_type=GripperType.LINEAR_4310,
+                                      zero_gravity_mode=gravity_comp, sim=sim, **kw)
+                break
+            except (AssertionError, RuntimeError) as e:
+                # 2026-12-02: one start-up failed with "fail to communicate with the motor 6" although every motor
+                # answered a ping right after. i2rt fails before enabling the arm, so retrying is safe.
+                if k == tries - 1:
+                    raise
+                print(f"[yam] start-up failed ({str(e).splitlines()[0][:100]}): retry {k + 2}/{tries} in 2 s", flush=True)
+                time.sleep(2.0)
         arm = cls(robot)
         try:
             lim = robot.get_robot_info().get("gripper_limits")
