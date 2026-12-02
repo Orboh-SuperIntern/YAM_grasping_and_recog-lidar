@@ -67,6 +67,7 @@ def main(argv=None) -> int:
     ap.add_argument("--no-place", action="store_true", help="lift and come back without placing (hold the object at rest)")
     ap.add_argument("--channel", default=None, help="CAN channel (default GRASP_CAN_CHANNEL or can0)")
     ap.add_argument("--sim", action="store_true", help="run against i2rt's MuJoCo SimRobot instead of the real arm")
+    ap.add_argument("--no-record", action="store_true", help="do not record cameras / motor log (grasp/recorder.py)")
     a = ap.parse_args(argv)
 
     plan = json.load(open(os.path.join(a.cap_dir, "plan.json")))
@@ -128,8 +129,19 @@ def main(argv=None) -> int:
         return 0
 
     from grasp.yam_robot import MotionAborted
+    rec_dir, cams = None, []
+    if not a.sim and not a.no_record:  # dataset: cameras + motor log during the motion (grasp/recorder.py)
+        from grasp import recorder
+        rec_dir = os.path.join(a.cap_dir, "exec")
+        k = 2
+        while os.path.exists(rec_dir):
+            rec_dir = os.path.join(a.cap_dir, f"exec_{k}"); k += 1
+        cams = recorder.start_cameras(rec_dir)
+        arm.start_mcap()
+        time.sleep(1.0)  # let the cameras start streaming before the arm moves
     t0 = time.time()
     rc = 0
+    g_hold = None
     try:
         arm.set_gripper(grip.OPEN, a.gripper_s, "open")
         for name, qt, spd, _ in steps:
@@ -144,6 +156,7 @@ def main(argv=None) -> int:
                     arm.move_to(q_rest, T, label="lift→rest")
                     rc = 4
                     break
+                g_hold = g
                 print(f"[run] holding (gripper {g:.3f})")
                 continue
             if name == "OPEN":
@@ -160,6 +173,22 @@ def main(argv=None) -> int:
         print("[run] Ctrl-C: holding")
         rc = 3
     finally:
+        if rec_dir is not None:
+            try:
+                time.sleep(0.5)
+                for c in cams:
+                    c.stop()
+                n_cmd = arm.save_commands(os.path.join(rec_dir, "commands.npz"))
+                mcap = arm.stop_mcap(rec_dir)
+                result = {0: "placed" if place else "lifted", 4: "missed"}.get(rc, "error")
+                recorder.write_meta(a.cap_dir, rec_dir, plan, result, t0, time.time(), {
+                    "gripper_holding": g_hold, "command_samples": n_cmd, "mcap": mcap,
+                    "cameras": {c.name: {"frames": c.n, "error": c.error} for c in cams}})
+                print(f"[run] recorded {rec_dir}: " + ", ".join(f"{c.name} {c.n} frames" + (f" ({c.error})" if c.error else "")
+                                                             for c in cams) + f", {n_cmd} command samples"
+                      + (", robot.mcap" if mcap else ""), flush=True)
+            except Exception as e:  # noqa: BLE001  never let logging block the safe shutdown
+                print(f"[run] recording failed: {e}", flush=True)
         shutdown(arm, q_rest, sim=a.sim)
     return rc
 

@@ -57,6 +57,9 @@ class YamArm:
     def __init__(self, robot, verbose: bool = True):
         self.robot = robot
         self.verbose = verbose
+        self._label = "idle"
+        self._rows = []  # command log: (t, label, q_cmd[6], g_cmd, q_meas[6], g_meas)
+        self._mcap = None
         self._gripper_cmd = float(self.state()[N_DOF]) if len(self.state()) > N_DOF else 1.0
 
     @classmethod
@@ -110,6 +113,41 @@ class YamArm:
 
     def _command(self, q: np.ndarray, g: float) -> None:
         self.robot.command_joint_pos(np.r_[np.asarray(q, float), g])
+        s = self.state()
+        self._rows.append((time.time(), self._label, np.asarray(q, float).copy(), float(g), s[:N_DOF].copy(),
+                           float(s[N_DOF]) if len(s) > N_DOF else np.nan))
+
+    # -- dataset logging ----------------------------------------------------------------------------------
+    def save_commands(self, path: str) -> int:
+        """Write the 100 Hz command log (commanded vs measured joints [rad] and gripper) to an npz."""
+        if not self._rows:
+            return 0
+        t, lab, qc, gc, qm, gm = zip(*self._rows)
+        labels = sorted(set(lab))
+        np.savez_compressed(path, t=np.array(t), q_cmd=np.array(qc), gripper_cmd=np.array(gc), q_meas=np.array(qm),
+                            gripper_meas=np.array(gm), segment=np.array([labels.index(x) for x in lab], np.int16),
+                            segment_names=np.array(labels))
+        return len(t)
+
+    def start_mcap(self) -> None:
+        """i2rt: every motor feedback frame (position, velocity, effort, torques, temperatures) to an MCAP file."""
+        try:
+            self._mcap = self.robot.start_mcap_recording()
+        except Exception as e:  # noqa: BLE001  never stop a run for logging
+            self.log(f"MCAP recording not started: {e}")
+
+    def stop_mcap(self, dest_dir: str) -> str | None:
+        if self._mcap is None:
+            return None
+        import shutil
+        try:
+            self.robot.stop_mcap_recording()
+            dst = os.path.join(dest_dir, "robot.mcap")
+            shutil.move(str(self._mcap), dst)
+            return dst
+        except Exception as e:  # noqa: BLE001
+            self.log(f"MCAP recording not saved: {e}")
+            return None
 
     # -- motion -----------------------------------------------------------------------------------------
     def move_to(self, q_target, dps: float, *, label: str = "", track_tol_deg: float = 12.0,
@@ -121,6 +159,7 @@ class YamArm:
         # minimum-jerk peak speed = 1.875 * span / T
         T = max(min_time_s, 1.875 * span / max(dps, 1e-3))
         n = max(2, int(T * RATE_HZ))
+        self._label = label or "move"
         self.log(f"{label or 'move'}: {span:.1f} deg max joint change in {T:.1f} s")
         t0 = time.time()
         for k, s in enumerate(min_jerk(np.linspace(0, 1, n))):
@@ -143,6 +182,7 @@ class YamArm:
     def set_gripper(self, g: float, duration_s: float = 0.8, label: str = "") -> float:
         """Command the gripper (normalised, 1 = open) while holding the arm; returns the measured position after."""
         qh = self.q()
+        self._label = f"gripper {label}".strip()
         g0 = self._gripper_cmd
         n = max(2, int(duration_s * RATE_HZ))
         for s in np.linspace(0, 1, n):
