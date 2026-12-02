@@ -1,0 +1,8 @@
+{
+  "_note": "GraspGenX sweep volume for the I2RT YAM linear_4310 gripper (2026-12-02, from i2rt CAD; re-measure on the real gripper). Gripper base = flange, +Z approach, +X closing, metres. extents = (opening across the pads, pad thickness, pad length along the approach); offset = centre of that box. Pads cover the last 55 mm before the fingertip at z = 0.1468.",
+  "extents_open": [0.094, 0.027, 0.055],
+  "offset_open": [0.0, 0.0, 0.1193],
+  "extents_mid": [0.047, 0.027, 0.055],
+  "offset_mid": [0.0, 0.0, 0.1193],
+  "fingertip_depth": 0.1468
+}

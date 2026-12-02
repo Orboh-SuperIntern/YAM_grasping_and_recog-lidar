@@ -1,0 +1,15 @@
+{
+ "_note": "I2RT YAM stock gripper (linear_4310), from i2rt's yam.urdf tip meshes + linear_4310.xml (2026-12-02, not yet measured on the real gripper: check max_opening_m and flange_to_tip_m with a ruler). Frame = flange ('gripper' link): +Z approach, +X jaw stroke, +Y jaw thickness. Fully open the inner faces of the pads are at x = +-47 mm at the tips (+-49 mm 25-55 mm behind them); closed they meet at x = 0. Pads: z 0.090-0.147 from the flange, y +-13.7 mm at the tip widening to +-20 mm. Carriage/body: z < 0.090, x out to +-71 mm, y +-34 mm.",
+ "max_opening_m": 0.094,
+ "min_opening_m": 0.0,
+ "flange_to_tip_m": 0.1468,
+ "tcp_back_from_tip_m": 0.015,
+ "finger_half_thick_m": 0.017,
+ "finger_width_m": 0.012,
+ "face_len_m": 0.055,
+ "tip_corner_half_x_m": 0.054,
+ "tip_corner_half_y_m": 0.0137,
+ "gripper_open": 1.0,
+ "gripper_close": 0.0,
+ "_gripper_cmd": "i2rt normalised gripper command: 1 = fully open, 0 = fully closed (force-limited by i2rt's gripper limiter)"
+}

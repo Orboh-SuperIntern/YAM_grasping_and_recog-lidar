@@ -1,0 +1,19 @@
+# One env for the whole pipeline except the GraspGenX server (which has its own env, see README).
+# x86 + NVIDIA desktop. On a Jetson AGX Orin install torch/torchvision from NVIDIA's Jetson wheels first (README).
+numpy==2.2.6            # pinned by i2rt
+scipy
+opencv-python>=4.11,<4.12
+open3d
+pin                     # pinocchio (IK / FK)
+pyrealsense2
+pyzmq
+msgpack
+msgpack-numpy
+pyyaml
+matplotlib
+torch
+torchvision
+ultralytics             # YOLOE-26
+transformers            # SigLIP2
+click<8.2.0             # i2rt pins it (huggingface-hub warns, harmless at runtime)
+# i2rt: pip install -e <path to i2rt-robotics/i2rt>  (git clone https://github.com/i2rt-robotics/i2rt)

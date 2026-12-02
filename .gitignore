@@ -1,0 +1,8 @@
+__pycache__/
+*.pyc
+.venv/
+grasp/runs
+*.bak
+*.bak-*.json
+grasp/runs_thor/
+*.pt
