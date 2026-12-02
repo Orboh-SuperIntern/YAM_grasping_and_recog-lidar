@@ -197,7 +197,10 @@ def shutdown(arm, q_rest, sim: bool = False, tol_deg: float = 4.0) -> None:
     """Release the motors safely. i2rt drops the torque on close, so only release at the rest pose (GRASP_REST must be a
     pose the arm can rest in unpowered, e.g. YAM's folded all-zero pose). Anywhere else: gravity compensation, and the
     operator guides the arm to rest by hand before the motors are released."""
-    if not sim and np.max(np.abs(np.rad2deg(arm.q() - q_rest))) > tol_deg:
+    if not sim and not arm.alive():
+        print("[run] i2rt's control loop is not running (motor lost communication): the motors are not holding the arm. "
+              "Check the arm, support it, and check the motor wiring before the next run.", file=sys.stderr, flush=True)
+    elif not sim and np.max(np.abs(np.rad2deg(arm.q() - q_rest))) > tol_deg:
         arm.gravity_comp()
         print("[run] The arm is NOT at the rest pose. Gravity compensation is on: guide the arm to the rest pose by hand, "
               "then press Enter to release the motors.", file=sys.stderr, flush=True)

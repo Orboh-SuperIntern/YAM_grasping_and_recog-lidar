@@ -122,7 +122,17 @@ class YamArm:
         s = self.state()
         return float(s[N_DOF]) if len(s) > N_DOF else float("nan")
 
+    def alive(self) -> bool:
+        """Is i2rt's control loop still running? It exits when a motor drops off the bus (2026-12-02: motor 6
+        'loss communication'); after that nothing holds the arm and the joint state is frozen."""
+        th = getattr(self.robot, "_server_thread", None)
+        chain = getattr(self.robot, "motor_chain", None)
+        return (th is None or th.is_alive()) and (chain is None or getattr(chain, "running", True))
+
     def _command(self, q: np.ndarray, g: float) -> None:
+        if not self.alive():
+            raise MotionAborted("i2rt's control loop has stopped (a motor lost communication): the arm is NOT held — "
+                                "support it and check the motor wiring")
         self.robot.command_joint_pos(np.r_[np.asarray(q, float), g])
         s = self.state()
         self._rows.append((time.time(), self._label, np.asarray(q, float).copy(), float(g), s[:N_DOF].copy(),
@@ -206,8 +216,9 @@ class YamArm:
         return pos
 
     def hold(self) -> None:
-        """Hold the current pose."""
-        self._command(self.q(), self._gripper_cmd)
+        """Hold the current pose (no-op when i2rt's control loop is gone)."""
+        if self.alive():
+            self._command(self.q(), self._gripper_cmd)
 
     def gravity_comp(self) -> None:
         """Let the arm be moved by hand (i2rt gravity compensation)."""
