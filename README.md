@@ -100,6 +100,34 @@ JetPack 7 (L4T R39.2), Ubuntu 24.04, CUDA 13.2, Python 3.12, 64 GB. Repo at `~/p
 7. Real run, with a person at the robot and the e-stop in hand: `bash grasp/tools/run_pipeline.sh --live --go --n 1`,
    then without `--n`. Stop: Ctrl-C or `touch ~/grasp_runs/STOP`.
 
+## Blue sheet: pull it out of the white tape frame (2026-12-04〜07)
+
+Task (Kota, 12-04): grab the blue sheet anywhere and pull it from inside the white tape frame to outside.
+
+| Path | What |
+|---|---|
+| `grasp/sheet_seg.py` | sheet / not-sheet per pixel (LR-ASPP MobileNetV3, ~25–30 ms on the Orin) |
+| `grasp/sheet_frame.py`, `grasp/config/sheet_frame.json` | the tape frame in the stand image; **outside = no sheet pixel on / inside the tape**; pull side and the way out on the table |
+| `grasp/tools/sheet_snap.py` | fold to grab (trailing edge, skipping failed spots) → `object.npy`, `pick.json`, `GRASP`, `PULL`, `DROP` |
+| `grasp/tools/sheet_loop.py` | **the task**: capture → outside? → snap → plan → place → dry check → move, repeated (below) |
+| `grasp/tools/sheet_record.py`, `sheet_prelabel.py`, `sheet_tapefix.py`, `sheet_seg_train.py`, `sheet_seg_view.py` | data: record → SAM 3 masks → remove the tape → train → view |
+| `grasp/sheet_cls.py`, `grasp/tools/sheet_collect/train/check.py` | an outside / not_outside image classifier: code only, never trained on real images (`sheet_loop --cls-model` would use it) |
+
+```bash
+python grasp/tools/sheet_loop.py            # dry: one round of capture → plan → checks, no motion
+python grasp/tools/sheet_loop.py --go       # MOVES the arm (person at the robot, e-stop in hand)
+```
+
+Retry policy of `sheet_loop.py`: every round starts from a new picture with the arm at rest. The last grasp is judged
+by the camera (the sheet mask around its grasp point unchanged and no less sheet in the frame = missed), not by the
+gripper (on thin film it reads ~0 even when holding). A missed spot is excluded; a plan / place / dry-check failure
+also excludes the spot. Done when "outside" twice in a row. Stops after 3 failures in a row or 10 grasps (exit 1),
+when a person is needed (no sheet seen / out of reach / no fold, exit 2), or on an arm error or STOP (exit 3, never
+retried: the arm may be held away from rest). The pull side is chosen in the first round and kept.
+
+Models (`grasp/runs/`, not in git, copy to each machine): `GRASP_SHEET_SEG` in the site env. If the stand camera is
+moved: `python grasp/sheet_frame.py --setup <stand image with no sheet>` (needs the SAM 3 weights).
+
 ## Safety behaviour of the executor
 
 - Every segment is checked before anything moves: joint limits, arm height above the table, keep-out boxes.

@@ -1,26 +1,30 @@
 #!/usr/bin/env python3
-"""Pull the blue sheet out of the white tape frame and keep retrying until the classifier says it is outside.
+"""Pull the blue sheet out of the white tape frame and keep retrying until the camera says it is outside.
 **With --go the arm moves**: only with a person at the robot. Without --go: one round of checks, no motion.
 
 2026-12-07 Shreyan: one grasp seldom gets the whole sheet out (12-04: a fold was grasped but the sheet barely moved),
 and a grasp on thin film cannot be judged by the gripper (it closed to 0.005 while holding the sheet). So every round
 starts from a fresh picture and the camera judges the last attempt:
 
-  capture → sheet_cls says outside (--confirm times in a row)? → done
-          → sheet_snap: fold to grab, skipping the spots that already failed
-          → judge the LAST attempt: the sheet mask around its grasp point did not change → it missed:
-            that spot is excluded and counts as a failure; it changed → progress, the failure count is reset
+  capture → outside (--confirm times in a row)? → done
+            (default: no sheet pixel of the segmenter on / inside the tape frame, grasp/sheet_frame.py;
+             with --cls-model: the outside / not_outside classifier, grasp/sheet_cls.py)
+          → sheet_snap: fold to grab, skipping the spots that already failed; pull side and distance from the frame
+            (--pull auto: the side chosen in the first round is kept, so the sheet is not pulled back and forth)
+          → judge the LAST attempt: the sheet mask around its grasp point did not change and no less sheet is in the
+            frame → it missed: that spot is excluded and counts as a failure; otherwise progress, the count is reset
           → plan.py → plan_place.py --at DROP (shorter pulls if out of reach) → run_grasp.py dry check → --go
   The arm goes back to rest after every attempt (run_grasp.py), so the next picture is taken with the arm out of the way.
 
 Stops (exit code):
   0  sheet outside (or the dry round was fine without --go)
   1  --max-fails failures in a row, or --max-attempts grasps used up
-  2  a person is needed: no sheet seen / not in reach / no fold to pinch, but the classifier says "not outside"
+  2  a person is needed: no sheet seen / not in reach / no fold to pinch, but the check says "not outside"
   3  arm error (run_grasp.py exit 3: blocked during motion, tracking error, Ctrl-C) or the STOP file
 
-    python grasp/tools/sheet_loop.py --seg-model seg.pt --cls-model sheet.pt              # dry: one round, no motion
-    python grasp/tools/sheet_loop.py --seg-model seg.pt --cls-model sheet.pt --go         # MOVES the arm
+    python grasp/tools/sheet_loop.py --seg-model seg.pt              # dry: one round, no motion
+    python grasp/tools/sheet_loop.py --seg-model seg.pt --go         # MOVES the arm
+    (--seg-model defaults to GRASP_SHEET_SEG; the frame is grasp/config/sheet_frame.json)
 Stop: Ctrl-C, or touch ~/grasp_runs/STOP (checked before every capture; run_grasp.py also stops the current move).
 """
 from __future__ import annotations
@@ -121,15 +125,21 @@ def run(cmd: list[str], env: dict, log: str | None = None, show: bool = True) ->
 
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument("--seg-model", required=True, help="sheet segmenter (grasp/tools/sheet_seg_train.py)")
-    ap.add_argument("--cls-model", required=True, help="outside / not_outside classifier (grasp/tools/sheet_train.py)")
+    ap.add_argument("--seg-model", default=os.environ.get("GRASP_SHEET_SEG"),
+                    help="sheet segmenter (grasp/tools/sheet_seg_train.py; default GRASP_SHEET_SEG)")
+    ap.add_argument("--cls-model", default=None,
+                    help="outside / not_outside classifier (grasp/tools/sheet_train.py) instead of the frame check")
+    ap.add_argument("--min-inside-px", type=int, default=500,
+                    help="frame check: fewer sheet pixels than this on / inside the tape = outside")
     ap.add_argument("--go", action="store_true", help="MOVE the arm")
     ap.add_argument("--site", default="yam-lab")
     ap.add_argument("--max-attempts", type=int, default=10, help="grasps at most (motion rounds)")
     ap.add_argument("--max-fails", type=int, default=3, help="stop after this many failures in a row")
     ap.add_argument("--confirm", type=int, default=2, help="'outside' this many captures in a row to finish")
-    ap.add_argument("--pull", default="left", choices=["left", "right", "up", "down"])
-    ap.add_argument("--pull-dist", type=float, default=0.25, help="12-04: 0.20 moved the sheet only a little [m]")
+    ap.add_argument("--pull", default="auto", choices=["auto", "left", "right", "up", "down"])
+    ap.add_argument("--pull-choices", default="left,right", help="sides --pull auto may choose from")
+    ap.add_argument("--pull-dist", type=float, default=None,
+                    help="[m] default: out of the frame + 8 cm (sheet_snap.py); 12-04: 0.15 moved the sheet only a little")
     ap.add_argument("--min-height", type=float, default=0.03, help="fold height for sheet_snap [m]")
     ap.add_argument("--min-height-low", type=float, default=0.015, help="second try when no fold is that high [m]")
     ap.add_argument("--same-iou", type=float, default=0.90,
@@ -143,14 +153,36 @@ def main(argv=None) -> int:
     ap.add_argument("--place-args", default=PLACE_ARGS)
     ap.add_argument("--run-args", default="")
     a = ap.parse_args(argv)
+    env = load_site_env(a.site)
+    a.seg_model = a.seg_model or env.get("GRASP_SHEET_SEG")
+    if not a.seg_model:
+        ap.error("--seg-model (or GRASP_SHEET_SEG) is needed")
+    if not os.path.isabs(a.seg_model):
+        a.seg_model = os.path.join(REPO, a.seg_model)  # the site env gives it relative to the repo
 
     import cv2
-    from grasp.sheet_cls import SheetClassifier
+    from grasp import sheet_frame
+    from grasp.sheet_seg import SheetSegmenter
 
-    env = load_site_env(a.site)
     py = sys.executable
     rest = env.get("GRASP_REST", "0,0,0,0,0,0")
-    clf = SheetClassifier(a.cls_model)
+    seg = SheetSegmenter(a.seg_model)
+    clf = None
+    if a.cls_model:
+        from grasp.sheet_cls import SheetClassifier
+        clf = SheetClassifier(a.cls_model)
+    else:
+        sheet_frame.load()  # stop now, not after the first capture, when the frame is missing
+
+    def check(color) -> tuple[bool, str, int | None]:
+        """(outside, text for the log, sheet pixels on / inside the frame)."""
+        n = sheet_frame.sheet_inside(seg.mask(color))
+        if clf is not None:
+            ok, p = clf.is_outside(color)
+            return ok, f"classifier p_outside={p:.2f}", n
+        return n < a.min_inside_px, f"sheet px in the frame={n}", n
+
+    pull_side = a.pull
     st = RetryState(max_fails=a.max_fails, max_attempts=a.max_attempts)
     os.makedirs(os.path.dirname(STOP_FILE), exist_ok=True)
     if os.path.exists(STOP_FILE):
@@ -162,13 +194,13 @@ def main(argv=None) -> int:
 
     def record(**kw):
         rows.append(kw)
-        keys = ["round", "cap", "p_outside", "judged_last", "local_iou", "grasp_xy", "result", "seconds"]
+        keys = ["round", "cap", "check", "judged_last", "local_iou", "grasp_xy", "pull", "result", "seconds"]
         with open(csv_path, "w", newline="") as f:
             w = csv.DictWriter(f, keys, extrasaction="ignore")
             w.writeheader()
             w.writerows(rows)
 
-    last = None  # {"mask": bool HxW, "uv": (u, v), "xy": (x, y)} of the last grasp that moved the arm
+    last = None  # {"mask": bool HxW, "uv": (u, v), "xy": (x, y), "inside": px} of the last grasp that moved the arm
     streak, rnd, t_all = 0, 0, time.time()
     print(f"[sheet-loop] {'GO: the arm moves' if a.go else 'dry run: one round, no motion'}; log {csv_path}", flush=True)
 
@@ -192,11 +224,11 @@ def main(argv=None) -> int:
         color = cv2.imread(os.path.join(cap, "color.png"))
 
         # 1. done?
-        ok, p = clf.is_outside(color)
-        print(f"=== [sheet-loop] round {rnd}: classifier p_outside={p:.2f} → {'OUTSIDE' if ok else 'not outside'}", flush=True)
+        ok, p, n_in = check(color)
+        print(f"=== [sheet-loop] round {rnd}: {p} → {'OUTSIDE' if ok else 'not outside'}", flush=True)
         if ok:
             streak += 1
-            record(round=rnd, cap=cap, p_outside=round(p, 3), result=f"outside {streak}/{a.confirm}",
+            record(round=rnd, cap=cap, check=p, result=f"outside {streak}/{a.confirm}",
                    seconds=round(time.time() - t0, 1))
             if streak >= a.confirm:
                 return finish(DONE, "the sheet is outside the frame")
@@ -204,8 +236,10 @@ def main(argv=None) -> int:
         streak = 0
 
         # 2. where to grab (skipping failed spots); a lower fold once if nothing is high enough
-        snap = [py, "grasp/tools/sheet_snap.py", "--model", a.seg_model, "--cap", cap, "--pull", a.pull,
-                "--pull-dist", str(a.pull_dist), "--exclude-xy", st.exclude_arg()]
+        snap = [py, "grasp/tools/sheet_snap.py", "--model", a.seg_model, "--cap", cap, "--pull", pull_side,
+                "--pull-choices", a.pull_choices, "--exclude-xy", st.exclude_arg()]
+        if a.pull_dist is not None:
+            snap += ["--pull-dist", str(a.pull_dist)]
         src, _ = run(snap + ["--min-height", str(a.min_height)], env, log)
         if src == SNAP_NO_FOLD and a.min_height_low < a.min_height:
             print(f"[sheet-loop] no fold >= {a.min_height*100:.0f} cm: trying {a.min_height_low*100:.1f} cm", flush=True)
@@ -217,32 +251,38 @@ def main(argv=None) -> int:
         if last is not None and os.path.exists(mpath):
             mask = cv2.imread(mpath, 0) > 127
             liou = local_iou(last["mask"], mask, last["uv"], a.judge_r)
-            if liou >= a.same_iou:
+            less_in = last["inside"] - n_in  # sheet pixels that left the frame
+            if liou >= a.same_iou and less_in < 0.10 * max(last["inside"], 1):
                 judged = "missed"
-                st.failed(last["xy"], f"the sheet did not move around the last grasp (local IoU {liou:.2f})")
+                st.failed(last["xy"], f"the sheet did not move around the last grasp (local IoU {liou:.2f}, "
+                                      f"in the frame {last['inside']} → {n_in} px)")
             else:
                 judged = "moved"
                 st.progress()
-                print(f"[sheet-loop] last grasp moved the sheet (local IoU {liou:.2f}): progress", flush=True)
+                print(f"[sheet-loop] last grasp moved the sheet (local IoU {liou:.2f}, in the frame "
+                      f"{last['inside']} → {n_in} px): progress", flush=True)
             last = None
         why = st.gave_up()
         if why:
-            record(round=rnd, cap=cap, p_outside=round(p, 3), judged_last=judged, local_iou=liou, result="gave up",
+            record(round=rnd, cap=cap, check=p, judged_last=judged, local_iou=liou, result="gave up",
                    seconds=round(time.time() - t0, 1))
             return finish(GAVE_UP, why)
 
         if src != 0:
             msg = {SNAP_NO_SHEET: "no sheet seen", SNAP_NOT_IN_REACH: "the sheet is out of the arm's reach",
                    SNAP_NO_FOLD: "no fold to pinch (flat, or every fold already failed)"}.get(src, f"sheet_snap rc {src}")
-            record(round=rnd, cap=cap, p_outside=round(p, 3), judged_last=judged, local_iou=liou, result=msg,
+            record(round=rnd, cap=cap, check=p, judged_last=judged, local_iou=liou, result=msg,
                    seconds=round(time.time() - t0, 1))
-            return finish(NEED_PERSON, f"{msg}, but the classifier says not outside: a person is needed")
+            return finish(NEED_PERSON, f"{msg}, but the check says not outside: a person is needed")
         pick = json.load(open(os.path.join(cap, "pick.json")))["chosen"]
         gxy, drop, guv = pick["grasp_xyz_base"][:2], pick["drop_xy_base"], pick["grasp_uv"]
+        if pull_side == "auto":
+            pull_side = pick["pull"]
+            print(f"[sheet-loop] pulling {pull_side} (kept for the next rounds)", flush=True)
 
         def fail_here(res: str):
             st.failed(gxy, res)
-            record(round=rnd, cap=cap, p_outside=round(p, 3), judged_last=judged, local_iou=liou,
+            record(round=rnd, cap=cap, check=p, judged_last=judged, local_iou=liou,
                    grasp_xy=gxy, result=res, seconds=round(time.time() - t0, 1))
 
         # 4. grasp plan (GraspGenX samples differ every call)
@@ -276,7 +316,7 @@ def main(argv=None) -> int:
             fail_here("dry check blocked: " + next((l for l in out.splitlines() if "Blocked" in l), f"rc {rc}"))
             continue
         if not a.go:
-            record(round=rnd, cap=cap, p_outside=round(p, 3), grasp_xy=gxy, result="dry ok",
+            record(round=rnd, cap=cap, check=p, grasp_xy=gxy, result="dry ok",
                    seconds=round(time.time() - t0, 1))
             print(f"[sheet-loop] dry run ok: grasp {gxy} → drop {drop}. Add --go to move the arm.", flush=True)
             return finish(DONE, "dry run")
@@ -289,14 +329,14 @@ def main(argv=None) -> int:
         rc, _ = run([py, "-u", "grasp/run_grasp.py", cap, "--go", "--empty-below", str(a.empty_below),
                      *a.run_args.split()], env, log)
         if rc == 3:
-            record(round=rnd, cap=cap, p_outside=round(p, 3), grasp_xy=gxy, result="arm error",
+            record(round=rnd, cap=cap, check=p, grasp_xy=gxy, result="arm error",
                    seconds=round(time.time() - t0, 1))
             return finish(ARM_ERROR, f"run_grasp.py stopped with an arm error: see {log}")
         if rc == 4:  # only when --empty-below > 0
             fail_here("gripper closed on nothing")
             continue
-        last = {"mask": cv2.imread(mpath, 0) > 127, "uv": guv, "xy": gxy}
-        record(round=rnd, cap=cap, p_outside=round(p, 3), judged_last=judged, local_iou=liou, grasp_xy=gxy,
+        last = {"mask": cv2.imread(mpath, 0) > 127, "uv": guv, "xy": gxy, "inside": n_in}
+        record(round=rnd, cap=cap, check=p, judged_last=judged, local_iou=liou, grasp_xy=gxy, pull=pull_side,
                result="pulled", seconds=round(time.time() - t0, 1))
 
 
