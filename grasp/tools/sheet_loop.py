@@ -1,0 +1,304 @@
+#!/usr/bin/env python3
+"""Pull the blue sheet out of the white tape frame and keep retrying until the classifier says it is outside.
+**With --go the arm moves**: only with a person at the robot. Without --go: one round of checks, no motion.
+
+2026-12-07 Shreyan: one grasp seldom gets the whole sheet out (12-04: a fold was grasped but the sheet barely moved),
+and a grasp on thin film cannot be judged by the gripper (it closed to 0.005 while holding the sheet). So every round
+starts from a fresh picture and the camera judges the last attempt:
+
+  capture → sheet_cls says outside (--confirm times in a row)? → done
+          → sheet_snap: fold to grab, skipping the spots that already failed
+          → judge the LAST attempt: the sheet mask around its grasp point did not change → it missed:
+            that spot is excluded and counts as a failure; it changed → progress, the failure count is reset
+          → plan.py → plan_place.py --at DROP (shorter pulls if out of reach) → run_grasp.py dry check → --go
+  The arm goes back to rest after every attempt (run_grasp.py), so the next picture is taken with the arm out of the way.
+
+Stops (exit code):
+  0  sheet outside (or the dry round was fine without --go)
+  1  --max-fails failures in a row, or --max-attempts grasps used up
+  2  a person is needed: no sheet seen / not in reach / no fold to pinch, but the classifier says "not outside"
+  3  arm error (run_grasp.py exit 3: blocked during motion, tracking error, Ctrl-C) or the STOP file
+
+    python grasp/tools/sheet_loop.py --seg-model seg.pt --cls-model sheet.pt              # dry: one round, no motion
+    python grasp/tools/sheet_loop.py --seg-model seg.pt --cls-model sheet.pt --go         # MOVES the arm
+Stop: Ctrl-C, or touch ~/grasp_runs/STOP (checked before every capture; run_grasp.py also stops the current move).
+"""
+from __future__ import annotations
+
+import argparse
+import csv
+import json
+import os
+import subprocess
+import sys
+import time
+from dataclasses import dataclass, field
+
+import numpy as np
+
+REPO = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
+sys.path.insert(0, REPO)
+
+RUNS = os.path.join(REPO, "grasp", "runs")
+STOP_FILE = os.path.expanduser("~/grasp_runs/STOP")
+# same as run_pipeline.sh without --obstacle-objects (sheet_snap writes no neighbour objects)
+PLAN_ARGS = "--max-tilt 45 --rounds 1 --per-call 600 --min-score 0.5 --max-try 200 --floor-clear 0.006 --raise-to-clear 0.03 --jaw-clear 0.008"
+PLACE_ARGS = "--carry-h 0.08"
+DONE, GAVE_UP, NEED_PERSON, ARM_ERROR = 0, 1, 2, 3
+SNAP_NO_SHEET, SNAP_NOT_IN_REACH, SNAP_NO_FOLD = 1, 2, 3  # grasp/tools/sheet_snap.py
+
+
+def local_iou(prev: np.ndarray, now: np.ndarray, uv: tuple[float, float], r: int) -> float:
+    """IoU of two sheet masks in the (2r+1)² window around pixel uv (1.0 when both are empty there)."""
+    from grasp.sheet_seg import iou
+    u, v = int(round(uv[0])), int(round(uv[1]))
+    H, W = prev.shape
+    y0, y1, x0, x1 = max(0, v - r), min(H, v + r + 1), max(0, u - r), min(W, u + r + 1)
+    return iou(prev[y0:y1, x0:x1], now[y0:y1, x0:x1])
+
+
+@dataclass
+class RetryState:
+    """Failed spots and the run of failures. A failure = a grasp that did not move the sheet, or a fold that could not
+    be planned / placed / checked. Progress (the sheet moved) resets the run, the excluded spots stay."""
+    max_fails: int = 3
+    max_attempts: int = 10
+    excluded: list = field(default_factory=list)
+    fails: int = 0
+    attempts: int = 0
+
+    def failed(self, xy, why: str) -> None:
+        if xy is not None:
+            self.excluded.append((round(float(xy[0]), 3), round(float(xy[1]), 3)))
+        self.fails += 1
+        print(f"[sheet-loop] failure {self.fails}/{self.max_fails}: {why}"
+              + (f" → spot {self.excluded[-1]} excluded" if xy is not None else ""), flush=True)
+
+    def progress(self) -> None:
+        self.fails = 0
+
+    def exclude_arg(self) -> str:
+        return ";".join(f"{x},{y}" for x, y in self.excluded)
+
+    def gave_up(self) -> str | None:
+        if self.fails >= self.max_fails:
+            return f"{self.fails} failures in a row"
+        if self.attempts >= self.max_attempts:
+            return f"{self.attempts} grasps used (--max-attempts)"
+        return None
+
+
+def load_site_env(site: str) -> dict:
+    """KEY=VALUE lines of grasp/config/sites/<site>.env (quotes stripped), on top of the current environment.
+    LD_LIBRARY_PATH without /opt/ros (pinocchio loads the wrong boost otherwise), PYTHONPATH = repo."""
+    env = dict(os.environ)
+    p = os.path.join(REPO, "grasp", "config", "sites", f"{site}.env")
+    if os.path.exists(p):
+        for line in open(p):
+            line = line.strip()
+            if line and not line.startswith("#") and "=" in line:
+                k, v = line.split("=", 1)
+                env.setdefault(k.strip(), v.strip().strip('"').strip("'"))
+    env["LD_LIBRARY_PATH"] = ":".join(x for x in env.get("LD_LIBRARY_PATH", "").split(":") if x and "/opt/ros" not in x)
+    env["PYTHONPATH"] = REPO + (":" + env["GRASPGENX_DIR"] if env.get("GRASPGENX_DIR") else "")
+    return env
+
+
+def run(cmd: list[str], env: dict, log: str | None = None, show: bool = True) -> tuple[int, str]:
+    """Run a child (stdin stays on the terminal: run_grasp.py may ask for Enter), echo + keep its output."""
+    p = subprocess.Popen(cmd, env=env, cwd=REPO, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1)
+    out = []
+    for line in p.stdout:
+        out.append(line)
+        if show:
+            print("    " + line, end="", flush=True)
+    rc = p.wait()
+    if log:
+        with open(log, "a") as f:
+            f.write(f"$ {' '.join(cmd)}\n{''.join(out)}[rc {rc}]\n")
+    return rc, "".join(out)
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("--seg-model", required=True, help="sheet segmenter (grasp/tools/sheet_seg_train.py)")
+    ap.add_argument("--cls-model", required=True, help="outside / not_outside classifier (grasp/tools/sheet_train.py)")
+    ap.add_argument("--go", action="store_true", help="MOVE the arm")
+    ap.add_argument("--site", default="yam-lab")
+    ap.add_argument("--max-attempts", type=int, default=10, help="grasps at most (motion rounds)")
+    ap.add_argument("--max-fails", type=int, default=3, help="stop after this many failures in a row")
+    ap.add_argument("--confirm", type=int, default=2, help="'outside' this many captures in a row to finish")
+    ap.add_argument("--pull", default="left", choices=["left", "right", "up", "down"])
+    ap.add_argument("--pull-dist", type=float, default=0.25, help="12-04: 0.20 moved the sheet only a little [m]")
+    ap.add_argument("--min-height", type=float, default=0.03, help="fold height for sheet_snap [m]")
+    ap.add_argument("--min-height-low", type=float, default=0.015, help="second try when no fold is that high [m]")
+    ap.add_argument("--same-iou", type=float, default=0.90,
+                    help="mask IoU around the last grasp point at or above which the sheet 'did not move' (missed)")
+    ap.add_argument("--judge-r", type=int, default=60, help="half size of the window around the grasp point [px]")
+    ap.add_argument("--empty-below", type=float, default=0.0,
+                    help="run_grasp.py empty-grasp threshold. 0 = off: on thin film the gripper reads ~0 even when "
+                         "holding (12-04: 0.005), so the camera judges instead")
+    ap.add_argument("--plan-tries", type=int, default=4)
+    ap.add_argument("--plan-args", default=PLAN_ARGS)
+    ap.add_argument("--place-args", default=PLACE_ARGS)
+    ap.add_argument("--run-args", default="")
+    a = ap.parse_args(argv)
+
+    import cv2
+    from grasp.sheet_cls import SheetClassifier
+
+    env = load_site_env(a.site)
+    py = sys.executable
+    rest = env.get("GRASP_REST", "0,0,0,0,0,0")
+    clf = SheetClassifier(a.cls_model)
+    st = RetryState(max_fails=a.max_fails, max_attempts=a.max_attempts)
+    os.makedirs(os.path.dirname(STOP_FILE), exist_ok=True)
+    if os.path.exists(STOP_FILE):
+        os.remove(STOP_FILE)
+    ts = time.strftime("%Y%m%d_%H%M%S")
+    csv_path = os.path.join(RUNS, f"sheet_loop_{ts}.csv")
+    os.makedirs(RUNS, exist_ok=True)
+    rows = []
+
+    def record(**kw):
+        rows.append(kw)
+        keys = ["round", "cap", "p_outside", "judged_last", "local_iou", "grasp_xy", "result", "seconds"]
+        with open(csv_path, "w", newline="") as f:
+            w = csv.DictWriter(f, keys, extrasaction="ignore")
+            w.writeheader()
+            w.writerows(rows)
+
+    last = None  # {"mask": bool HxW, "uv": (u, v), "xy": (x, y)} of the last grasp that moved the arm
+    streak, rnd, t_all = 0, 0, time.time()
+    print(f"[sheet-loop] {'GO: the arm moves' if a.go else 'dry run: one round, no motion'}; log {csv_path}", flush=True)
+
+    def finish(code: int, why: str) -> int:
+        print(f"[sheet-loop] {'DONE' if code == DONE else 'STOP'}: {why} ({rnd} rounds, {st.attempts} grasps, "
+              f"{time.time() - t_all:.0f} s). Log {csv_path}", flush=True)
+        return code
+
+    while True:
+        rnd += 1
+        t0 = time.time()
+        if os.path.exists(STOP_FILE):
+            return finish(ARM_ERROR, "STOP file")
+        if last is None and st.gave_up():  # failures without motion: nothing new to judge
+            return finish(GAVE_UP, st.gave_up())
+        cap = os.path.join(RUNS, f"cap_sheet_{time.strftime('%Y%m%d_%H%M%S')}")
+        rc, _ = run([py, "grasp/capture.py", "--out", cap, "--warmup", "8", "--temporal", "4"], env, show=False)
+        if rc != 0:
+            return finish(ARM_ERROR, f"capture failed (rc {rc})")
+        log = os.path.join(cap, "sheet_loop.log")
+        color = cv2.imread(os.path.join(cap, "color.png"))
+
+        # 1. done?
+        ok, p = clf.is_outside(color)
+        print(f"=== [sheet-loop] round {rnd}: classifier p_outside={p:.2f} → {'OUTSIDE' if ok else 'not outside'}", flush=True)
+        if ok:
+            streak += 1
+            record(round=rnd, cap=cap, p_outside=round(p, 3), result=f"outside {streak}/{a.confirm}",
+                   seconds=round(time.time() - t0, 1))
+            if streak >= a.confirm:
+                return finish(DONE, "the sheet is outside the frame")
+            continue
+        streak = 0
+
+        # 2. where to grab (skipping failed spots); a lower fold once if nothing is high enough
+        snap = [py, "grasp/tools/sheet_snap.py", "--model", a.seg_model, "--cap", cap, "--pull", a.pull,
+                "--pull-dist", str(a.pull_dist), "--exclude-xy", st.exclude_arg()]
+        src, _ = run(snap + ["--min-height", str(a.min_height)], env, log)
+        if src == SNAP_NO_FOLD and a.min_height_low < a.min_height:
+            print(f"[sheet-loop] no fold >= {a.min_height*100:.0f} cm: trying {a.min_height_low*100:.1f} cm", flush=True)
+            src, _ = run(snap + ["--min-height", str(a.min_height_low)], env, log)
+
+        # 3. judge the last grasp with this picture: did the sheet change around where it was grabbed?
+        judged, liou = "", None
+        mpath = os.path.join(cap, "sheet_mask.png")
+        if last is not None and os.path.exists(mpath):
+            mask = cv2.imread(mpath, 0) > 127
+            liou = local_iou(last["mask"], mask, last["uv"], a.judge_r)
+            if liou >= a.same_iou:
+                judged = "missed"
+                st.failed(last["xy"], f"the sheet did not move around the last grasp (local IoU {liou:.2f})")
+            else:
+                judged = "moved"
+                st.progress()
+                print(f"[sheet-loop] last grasp moved the sheet (local IoU {liou:.2f}): progress", flush=True)
+            last = None
+        why = st.gave_up()
+        if why:
+            record(round=rnd, cap=cap, p_outside=round(p, 3), judged_last=judged, local_iou=liou, result="gave up",
+                   seconds=round(time.time() - t0, 1))
+            return finish(GAVE_UP, why)
+
+        if src != 0:
+            msg = {SNAP_NO_SHEET: "no sheet seen", SNAP_NOT_IN_REACH: "the sheet is out of the arm's reach",
+                   SNAP_NO_FOLD: "no fold to pinch (flat, or every fold already failed)"}.get(src, f"sheet_snap rc {src}")
+            record(round=rnd, cap=cap, p_outside=round(p, 3), judged_last=judged, local_iou=liou, result=msg,
+                   seconds=round(time.time() - t0, 1))
+            return finish(NEED_PERSON, f"{msg}, but the classifier says not outside: a person is needed")
+        pick = json.load(open(os.path.join(cap, "pick.json")))["chosen"]
+        gxy, drop, guv = pick["grasp_xyz_base"][:2], pick["drop_xy_base"], pick["grasp_uv"]
+
+        def fail_here(res: str):
+            st.failed(gxy, res)
+            record(round=rnd, cap=cap, p_outside=round(p, 3), judged_last=judged, local_iou=liou,
+                   grasp_xy=gxy, result=res, seconds=round(time.time() - t0, 1))
+
+        # 4. grasp plan (GraspGenX samples differ every call)
+        for i in range(a.plan_tries):
+            run([py, "grasp/plan.py", cap, f"--q={rest}", "--reinfer", "--no-render", *a.plan_args.split()], env, log,
+                show=False)
+            if os.path.exists(os.path.join(cap, "plan.json")):
+                break
+            print(f"[sheet-loop] plan try {i + 1}: nothing", flush=True)
+        if not os.path.exists(os.path.join(cap, "plan.json")):
+            fail_here("no grasp plan")
+            continue
+
+        # 5. place: the drop point, or a shorter pull towards it
+        placed = False
+        for s in (1.0, 0.75, 0.5):
+            run([py, "grasp/tools/plan_place.py", cap, "--at", f"{drop[0]},{drop[1]}", "--scale", str(s),
+                 *a.place_args.split()], env, log, show=False)
+            if "q_place_deg" in json.load(open(os.path.join(cap, "plan.json"))):
+                placed = True
+                if s < 1.0:
+                    print(f"[sheet-loop] pull shortened to {s:.0%} (the full pull was out of reach)", flush=True)
+                break
+        if not placed:
+            fail_here("no place pose")
+            continue
+
+        # 6. check every segment before anything moves (the arm is at rest)
+        rc, out = run([py, "grasp/run_grasp.py", cap, f"--start={rest}", *a.run_args.split()], env, log, show=False)
+        if rc != 0:
+            fail_here("dry check blocked: " + next((l for l in out.splitlines() if "Blocked" in l), f"rc {rc}"))
+            continue
+        if not a.go:
+            record(round=rnd, cap=cap, p_outside=round(p, 3), grasp_xy=gxy, result="dry ok",
+                   seconds=round(time.time() - t0, 1))
+            print(f"[sheet-loop] dry run ok: grasp {gxy} → drop {drop}. Add --go to move the arm.", flush=True)
+            return finish(DONE, "dry run")
+
+        # 7. move
+        if os.path.exists(STOP_FILE):
+            return finish(ARM_ERROR, "STOP file")
+        st.attempts += 1
+        print(f"=== [sheet-loop] grasp {st.attempts}/{a.max_attempts} at {gxy} → pull to {drop} (ARM MOVES)", flush=True)
+        rc, _ = run([py, "-u", "grasp/run_grasp.py", cap, "--go", "--empty-below", str(a.empty_below),
+                     *a.run_args.split()], env, log)
+        if rc == 3:
+            record(round=rnd, cap=cap, p_outside=round(p, 3), grasp_xy=gxy, result="arm error",
+                   seconds=round(time.time() - t0, 1))
+            return finish(ARM_ERROR, f"run_grasp.py stopped with an arm error: see {log}")
+        if rc == 4:  # only when --empty-below > 0
+            fail_here("gripper closed on nothing")
+            continue
+        last = {"mask": cv2.imread(mpath, 0) > 127, "uv": guv, "xy": gxy}
+        record(round=rnd, cap=cap, p_outside=round(p, 3), judged_last=judged, local_iou=liou, grasp_xy=gxy,
+               result="pulled", seconds=round(time.time() - t0, 1))
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
