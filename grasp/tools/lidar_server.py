@@ -24,7 +24,7 @@ import rclpy  # noqa: E402
 from rclpy.executors import SingleThreadedExecutor  # noqa: E402
 from rclpy.qos import qos_profile_sensor_data  # noqa: E402
 from rclpy.signals import SignalHandlerOptions  # noqa: E402
-from sensor_msgs.msg import PointCloud2  # noqa: E402
+from sensor_msgs.msg import Imu, PointCloud2  # noqa: E402
 
 from grasp.lidar import DEFAULT_ADDRESS, ScanBuffer, pointcloud2_xyzi, serve_forever  # noqa: E402
 
@@ -36,6 +36,8 @@ def main() -> int:
                     help=f"ZMQ address to bind (default GRASP_LIDAR or {DEFAULT_ADDRESS})")
     ap.add_argument("--topic", default="/rslidar_points")
     ap.add_argument("--keep", type=float, default=2.0, help="seconds of scans to keep (default 2.0)")
+    ap.add_argument("--imu-topic", default="/rslidar_imu",
+                    help="converted IMU (m/s^2, LiDAR frame) for status 'gravity'; '' to skip (default /rslidar_imu)")
     a = ap.parse_args()
     if not a.address.startswith("tcp://127.0.0.1:"):
         print(f"[lidar_server] note: binding {a.address}, not 127.0.0.1 only", file=sys.stderr)
@@ -57,6 +59,9 @@ def main() -> int:
         buf.add(msg.header.stamp.sec + msg.header.stamp.nanosec * 1e-9, xyzi, msg.header.frame_id)
 
     node.create_subscription(PointCloud2, a.topic, on_cloud, qos_profile_sensor_data)
+    if a.imu_topic:  # absent when the driver runs with LIDAR_IMU=0: status then has no "gravity"
+        node.create_subscription(Imu, a.imu_topic, lambda m: buf.add_imu(
+            (m.linear_acceleration.x, m.linear_acceleration.y, m.linear_acceleration.z)), qos_profile_sensor_data)
     executor = SingleThreadedExecutor()
     executor.add_node(node)
     spin = threading.Thread(target=executor.spin, name="ros-spin", daemon=True)

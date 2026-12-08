@@ -75,6 +75,19 @@ class BufferAndRequestTest(unittest.TestCase):
         self.assertAlmostEqual(st["lag_s"], 0.12, places=6)
         self.assertAlmostEqual(st["age_s"], 0.05, places=6)
         self.assertEqual(st["points_per_scan"], 5)
+        self.assertNotIn("gravity", st)                      # no IMU samples yet
+
+    def test_status_gravity_from_the_last_second_of_imu(self):
+        buf = filled_buffer(30)
+        t_last = buf.scans()[-1].arrival
+        buf.add_imu((9.0, 9.0, 9.0), arrival=t_last - 3.0)   # too old: dropped
+        for k in range(200):                                 # 200 Hz, still LiDAR, "up" = +x
+            buf.add_imu((9.81 + (0.02 if k % 2 else -0.02), 0.0, 0.0), arrival=t_last - 0.995 + k * 0.005)
+        st = buf.status(now=t_last)
+        np.testing.assert_allclose(st["gravity"], [9.81, 0.0, 0.0], atol=1e-6)
+        self.assertEqual(st["imu_n"], 200)
+        self.assertAlmostEqual(st["imu_shake"], 0.02, places=6)
+        self.assertNotIn("gravity", buf.status(now=t_last + 5.0))   # stale samples are not reported
 
     def test_snapshot_takes_the_newest_seconds(self):
         rep = lidar.handle_request(filled_buffer(30), {"cmd": "snapshot", "seconds": 1.0})

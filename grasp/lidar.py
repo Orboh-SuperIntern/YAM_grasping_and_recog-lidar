@@ -10,6 +10,8 @@ Wire: ZMQ REQ/REP on tcp://127.0.0.1:5562 (env GRASP_LIDAR), msgpack + msgpack-n
     -> {"ok": True, "n_scans", "last_stamp", "age_s", "lag_s", "rate_hz", "points_per_scan", "frame_id", "now"}
        age_s = now - arrival of the newest scan; lag_s = its arrival - its stamp (about 0.12 s when the LiDAR is
        PTP-locked to the Orin: the stamp is the first point of a 100 ms sweep).
+       With IMU samples in the last IMU_KEEP_S also "gravity" [x, y, z] (mean specific force in the LiDAR frame,
+       m/s^2: points UP when the LiDAR is still), "imu_n" and "imu_shake" (norm of the per-axis std, m/s^2).
   {"cmd": "snapshot", "seconds": 1.0, "crop": [x0, x1, y0, y1, z0, z1] or None, "min_stamp": t or None, "wait_s": 2.0}
     -> {"ok": True, "points": (N, 3) float32, "intensity": (N,) float32, "scan": (N,) uint16 index into "stamps",
         "stamps": (K,) float64, "frame_id": "rslidar", "now": t}
@@ -35,6 +37,7 @@ import numpy as np
 DEFAULT_ADDRESS = "tcp://127.0.0.1:5562"
 DEFAULT_RATE_HZ = 10.0
 MAX_WAIT_S = 30.0
+IMU_KEEP_S = 1.0       # seconds of IMU samples averaged into "gravity"
 
 # sensor_msgs/PointField datatypes
 _PF_DTYPES = {1: "i1", 2: "u1", 3: "i2", 4: "u2", 5: "i4", 6: "u4", 7: "f4", 8: "f8"}
@@ -86,6 +89,7 @@ class ScanBuffer:
         self.frame_id = "rslidar"
         self.received = 0
         self._scans: deque[Scan] = deque()
+        self._imu: deque[tuple[float, np.ndarray]] = deque()  # (arrival, specific force [3]) of the last IMU_KEEP_S
         self._lock = threading.Lock()
 
     def add(self, stamp: float, xyzi: np.ndarray, frame_id: str | None = None, arrival: float | None = None) -> None:
@@ -99,6 +103,14 @@ class ScanBuffer:
             while len(self._scans) > self.max_scans or (
                     len(self._scans) > 1 and scan.stamp - self._scans[0].stamp > self.keep_s):
                 self._scans.popleft()
+
+    def add_imu(self, accel: Any, arrival: float | None = None) -> None:
+        """Append one IMU sample: specific force [m/s^2] in the LiDAR frame (the converter's /rslidar_imu)."""
+        t = time.time() if arrival is None else float(arrival)
+        with self._lock:
+            self._imu.append((t, np.asarray(accel, np.float64).reshape(3)))
+            while self._imu and t - self._imu[0][0] > IMU_KEEP_S:
+                self._imu.popleft()
 
     def scans(self) -> list[Scan]:
         """A copy of the buffered scans, oldest first."""
@@ -123,6 +135,11 @@ class ScanBuffer:
             last = scans[-1]
             rep.update(last_stamp=last.stamp, age_s=now - last.arrival, lag_s=last.arrival - last.stamp,
                        points_per_scan=int(np.median([len(s.xyzi) for s in scans])))
+        with self._lock:
+            acc = [a for t, a in self._imu if now - t <= IMU_KEEP_S]
+        if acc:
+            a = np.asarray(acc)
+            rep.update(gravity=a.mean(0).tolist(), imu_n=len(a), imu_shake=float(np.linalg.norm(a.std(0))))
         return rep
 
 
