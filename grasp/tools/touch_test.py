@@ -4,7 +4,10 @@ every move; a person at the e-stop). Without --go it only plans and checks; --fa
 
 Modes (one per check of the plan, S3):
   free   descents in free air (fingertips 7 → 3 cm above the table): the lag noise at the descent speed and a
-         suggested touch threshold `lag_mm`. Nothing may trigger.
+         suggested touch threshold `lag_mm` (2 mm above both the largest free-air lag and the smallest lag_mm that
+         stays quiet on every descent, replayed).
+         Nothing may trigger. --save-config writes it with the arm's gains to grasp/config/contact.json
+         (needs >= 3 descents that ended without a stop).
   touch  touches on bare table spots (camera plane, wide band ±25 mm, no press): the touch heights, and with
          --save-plane and >= 3 spots the touched table plane → grasp/config/table_touch.json.
   press  touch then press --press-mm on a kitchen scale (jaws closed; --surface-mm = the scale's height) and hold
@@ -27,6 +30,7 @@ from __future__ import annotations
 import argparse
 import csv
 import json
+import math
 import os
 import sys
 import time
@@ -139,9 +143,43 @@ def connect(a, ik, q_start):
     return YamArm.connect(a.channel)
 
 
+def free_mode_summary(a, cfg, rows, out, gains, s: dict) -> None:
+    """Free air: replay every descent to find the smallest quiet lag_mm, suggest it + 2 mm, --save-config writes it."""
+    logs = []
+    for r in rows:
+        f = os.path.join(out, f"touch_{r['attempt']}.npz")
+        if os.path.exists(f):
+            with np.load(f, allow_pickle=True) as z:
+                logs.append({k: z[k] for k in ("h_cmd", "h_meas", "j4_deg")})
+    lag_max = max([r["lag_max_mm"] for r in rows if "lag_max_mm" in r], default=0.0)
+    false = sum(1 for r in rows if r["kind"] != "no_table")
+    quiet = contact.quiet_lag_mm(logs, cfg) if logs else None
+    s["false_stops"], s["quiet_lag_mm"], s["lag_max_mm"] = false, quiet, lag_max
+    if quiet is None:
+        print(f"[touch] free air: {len(logs)} descents, {false} false stops; no lag_mm up to 20 mm stays quiet: tell Sun")
+        return
+    sug = math.ceil((max(quiet, lag_max) + 2.0) * 2) / 2
+    s["suggested_lag_mm"] = sug
+    print(f"[touch] free air: {len(logs)} descents, {false} false stops with lag_mm {cfg.lag_mm}; largest lag "
+          f"{lag_max:.2f} mm, quiet from {quiet} mm → suggested lag_mm {sug}", flush=True)
+    if not a.save_config:
+        return
+    clean = sum(1 for r in rows if r["kind"] == "no_table")
+    if a.fake or gains is None:
+        print("[touch] contact.json NOT saved: needs the real arm (its gains)")
+    elif clean < 3:
+        print(f"[touch] contact.json NOT saved: only {clean} descents ended without a stop (need 3)")
+    else:
+        cfg.lag_mm = sug
+        cfg.kp, cfg.kd = [float(v) for v in gains[0]], [float(v) for v in gains[1]]
+        cfg.measured = f"free air {os.path.basename(out)}: {len(logs)} descents, quiet from {quiet} mm"
+        contact.save_config(cfg)
+        print(f"[touch] wrote {contact.CONTACT_JSON}: lag_mm {cfg.lag_mm}, gains kp {cfg.kp}")
+
+
 def lag_stats(log: dict, cfg) -> dict:
     t = np.asarray(log["t"])
-    m = t >= cfg.ramp_s + cfg.baseline_s
+    m = t >= cfg.baseline_from_s + cfg.baseline_s
     if log.get("kind") not in (None, "no_table") and log.get("k_stop") is not None:
         m &= np.arange(len(t)) < int(log["k_stop"]) - cfg.hold_ticks - 20  # free motion only: before the touch
     lag = np.asarray(log["lag_mm"])[m]
@@ -177,6 +215,8 @@ def main(argv=None) -> int:
     ap.add_argument("--arm-clear", type=float, default=0.02)
     ap.add_argument("--floor-clear", type=float, default=0.006)
     ap.add_argument("--save-plane", action="store_true", help="touch: fit and write grasp/config/table_touch.json")
+    ap.add_argument("--save-config", action="store_true",
+                    help="free: write the suggested lag_mm and the arm's gains to grasp/config/contact.json")
     ap.add_argument("--transit-dps", type=float, default=float(os.environ.get("GRASP_TRANSIT_DPS", "45")))
     ap.add_argument("--near-dps", type=float, default=float(os.environ.get("GRASP_NEAR_DPS", "15")))
     ap.add_argument("--channel", default=None)
@@ -244,12 +284,17 @@ def main(argv=None) -> int:
     try:
         if a.mode == "grip":
             rows = grip_mode(a, arm)
+        done = False
         for p in plans:
+            if done:
+                break
             for i in range(a.n):
                 k_att += 1
                 if ask(a, f"[touch] attempt {k_att}: spot {np.round(p['xy'], 3).tolist()} ({i + 1}/{a.n}). "
-                          "Clear the arm's way, hand on the e-stop; Enter to move, q + Enter to stop") == "q":
-                    raise KeyboardInterrupt
+                          "Clear the arm's way, hand on the e-stop; Enter to move, q + Enter to end (the arm goes "
+                          "back to rest)").lower().startswith("q"):
+                    done = True  # a planned end: back to rest as after the last attempt (Ctrl-C holds instead)
+                    break
                 arm.set_gripper(grip.CLOSE if jaws == "closed" else grip.OPEN, 0.8, jaws)
                 arm.move_to(p["q_above"], T if k_att == 1 or i == 0 else N, label="→ above")
                 arm.move_to(p["q_pre"], N, label="above → pre")
@@ -289,7 +334,7 @@ def main(argv=None) -> int:
         except Exception as e:  # noqa: BLE001
             print(f"[touch] saving the logs failed: {e}")
         shutdown(arm, q_rest, sim=a.fake)
-    summarise(a, cfg, rows, out, src)
+    summarise(a, cfg, rows, out, src, gains)
     return rc
 
 
@@ -345,7 +390,7 @@ def grip_mode(a, arm) -> list:
         print(f"[touch] layers {s or 0}: closed to {g:.4f}, effort max {rows[-1]['grip_eff_max']}, stall {stall}", flush=True)
 
 
-def summarise(a, cfg, rows, out, src) -> None:
+def summarise(a, cfg, rows, out, src, gains=None) -> None:
     if rows:
         keys = sorted({k for r in rows for k in r})
         with open(os.path.join(out, "attempts.csv"), "w", newline="") as f:
@@ -354,12 +399,7 @@ def summarise(a, cfg, rows, out, src) -> None:
             w.writerows(rows)
     s = {"mode": a.mode, "plane": src, "config": asdict(cfg), "attempts": len(rows)}
     if a.mode == "free" and rows:
-        p99 = [r["lag_p99_mm"] for r in rows if "lag_p99_mm" in r]
-        false = sum(1 for r in rows if r["kind"] != "no_table")
-        if p99:
-            s["suggested_lag_mm"] = round(max(2.0, 3 * max(p99)) * 2) / 2
-            print(f"[touch] free air: lag noise p99 up to {max(p99):.2f} mm over {len(p99)} descents, {false} false stops "
-                  f"→ suggested lag_mm {s['suggested_lag_mm']}")
+        free_mode_summary(a, cfg, rows, out, gains, s)
     if a.mode == "touch":
         P = [json.loads(r["p_touch"]) for r in rows if r.get("kind") == "touch" and r.get("p_touch")]
         hs = [r["h_touch_mm"] for r in rows if r.get("kind") == "touch"]

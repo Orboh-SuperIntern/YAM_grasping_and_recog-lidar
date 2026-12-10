@@ -9,6 +9,7 @@ import os
 import tempfile
 import unittest
 from contextlib import redirect_stdout
+from dataclasses import replace
 from unittest import mock
 
 import numpy as np
@@ -23,6 +24,55 @@ from grasp import contact
 
 N, D = np.array([0.0, 0.0, 1.0]), 0.0   # table plane z = 0 in the base frame
 XY, YAW = np.array([0.127, -0.249]), 90.0   # 12-10 16:28 fold position; straight down solves there
+FREE = os.path.join(os.path.dirname(__file__), "data", "touch_free_20261210")  # real descents, see RealFreeAir
+
+
+def free_logs() -> list[dict]:
+    out = []
+    for f in sorted(os.listdir(FREE)):
+        with np.load(os.path.join(FREE, f), allow_pickle=True) as z:
+            out.append({k: z[k] for k in ("h_cmd", "h_meas", "j4_deg")})
+    return out
+
+
+class RealFreeAir(unittest.TestCase):
+    """The real free-air descents of 12-10 17:33 (touch_test.py free, 10 mm/s, fingertips 70 → 30 mm, nothing below).
+    The joints stick and slip: the fingertips stall about 0.25 s, then jump 2-3 mm."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.logs = free_logs()
+
+    def test_the_old_rule_stopped_two_in_mid_air(self):
+        old = replace(contact.TouchConfig(), lag_mm=3.0, speed_window=5, hold_ticks=5, baseline_from_s=0.3,
+                      baseline_s=0.3)
+        ms = [contact.replay(lg, old) for lg in self.logs]
+        self.assertEqual([m.kind for m in ms], [None, "high", "high"])  # as on the arm (attempts.csv)
+        self.assertAlmostEqual(ms[1].h_touch, 0.0620, delta=0.0005)
+
+    def test_the_default_rule_stays_quiet(self):
+        cfg = contact.TouchConfig()
+        for lg in self.logs:
+            self.assertIsNone(contact.replay(lg, cfg).kind)
+        self.assertLessEqual(contact.quiet_lag_mm(self.logs, cfg), cfg.lag_mm - 2.0)
+
+    def test_a_start_offset_is_not_a_cap(self):
+        lg = dict(self.logs[0])
+        lg["h_meas"] = lg["h_meas"] + 0.012  # the arm sat 7 mm above its command at the start (friction); 19 mm here
+        self.assertIsNone(contact.replay(lg, contact.TouchConfig()).kind)
+
+    def test_a_stall_on_the_real_noise_is_still_found(self):
+        lg = dict(self.logs[0])
+        h = lg["h_meas"].copy()
+        k0 = 250
+        h[k0:] = h[k0]  # something solid from tick 250 on
+        lg["h_meas"] = h
+        m = contact.replay(lg, contact.TouchConfig())
+        self.assertEqual(m.kind, "high")  # 56 mm above the table: outside the touch band
+        self.assertAlmostEqual(m.h_touch, h[k0], delta=0.001)
+        self.assertLess(m.k_stop - k0, 80)  # within 0.8 s: at most 8 mm of command past the stall (about 1.4 N)
+        m = contact.replay(lg, replace(contact.TouchConfig(), lag_mm=100.0))
+        self.assertEqual(m.kind, "cap")
 
 
 class Profile(unittest.TestCase):

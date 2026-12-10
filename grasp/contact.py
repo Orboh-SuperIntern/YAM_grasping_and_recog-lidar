@@ -7,10 +7,13 @@ behind their command. Loose tarp pushes back far less than that; the table under
 
 Rules (thresholds in grasp/config/contact.json, measured in the touch test, grasp/tools/touch_test.py):
 - the descent runs at a steady speed (precomputed IK path, one row per 10 ms tick, grasp/yam_robot.py stream()).
-  The PD drag lag is then constant; its median over `baseline_s` after the speed ramp is the baseline.
-- touch = the lowest fingertip corner lags its command by more than `lag_mm` (baseline removed) AND moves down at
-  less than `speed_ratio` of the commanded speed, for `hold_ticks` ticks in a row. Its measured height at the first
-  of those ticks is the touch height.
+  The PD drag lag is then constant; its median from `baseline_from_s` for `baseline_s` is the baseline.
+- touch = the lowest fingertip corner lags its command by more than `lag_mm` (baseline removed) AND moved down less
+  than `speed_ratio` of the commanded descent over the last `speed_window` ticks, for `hold_ticks` ticks in a row.
+  Its measured height at the first of those ticks is the touch height.
+  Real arm, 12-10 17:33 (free air, 10 mm/s): the joints stick and slip, so the fingertips stall for about 0.25 s and
+  then jump 2-3 mm; the lag swings up to 3.5 mm above the baseline. 3 mm / 50 ms stopped two of three descents in mid
+  air; 6 mm / 0.3 s did not (tests/data/touch_free_20261210). 6 mm is only about 1 N on this soft arm.
     - inside the band table + [band_lo_mm, band_hi_mm] → "touch": the table (under the tarp) was found;
     - above the band → "high": something solid under the tarp: retreat, don't pinch;
     - below the band → "low": the table is not where it was calibrated: retreat.
@@ -43,10 +46,12 @@ J4 = 3  # index of the wrist joint that carries most of the compliance
 class TouchConfig:
     speed: float = 0.010        # descent speed [m/s]
     ramp_s: float = 0.3         # speed ramp at both ends [s]
-    baseline_s: float = 0.3     # lag baseline over this long after the ramp [s]
-    lag_mm: float = 3.0         # touch: lag above the baseline [mm]
-    speed_ratio: float = 0.3    # ... and measured / commanded downward speed below this
-    hold_ticks: int = 5         # ... for this many 10 ms ticks
+    baseline_from_s: float = 0.5  # lag baseline from this time ... (the joints break free after the ramp)
+    baseline_s: float = 0.5     # ... for this long [s]
+    lag_mm: float = 6.0         # touch: lag above the baseline [mm] (about 1 N)
+    speed_ratio: float = 0.3    # ... and measured / commanded descent over speed_window below this
+    speed_window: int = 30      # ... ticks (stick-slip stalls last about 0.25 s)
+    hold_ticks: int = 10        # ... for this many 10 ms ticks in a row
     band_lo_mm: float = -10.0   # touch accepted from table + this ...
     band_hi_mm: float = 15.0    # ... to table + this [mm]
     cap_lag_mm: float = 15.0    # stop at this lag whatever happens (about 2.5 N) [mm]
@@ -205,9 +210,10 @@ class TouchMonitor:
 
     def __init__(self, ik, path: Path, n, d, cfg: TouchConfig, rate: float = RATE_HZ):
         self.ik, self.path, self.n, self.d, self.cfg, self.rate = ik, path, np.asarray(n, float), float(d), cfg, rate
-        self.k0 = int(round(cfg.ramp_s * rate))
+        self.k0 = int(round(cfg.baseline_from_s * rate))
         self.k1 = self.k0 + max(1, int(round(cfg.baseline_s * rate)))
         self.lag0 = self.j40 = None
+        self.lag_start = self.j4_start = None  # offsets at the first tick: the caps use them until the baseline is ready
         self._buf_lag, self._buf_j4 = [], []
         self.h_meas, self.lag, self.j4, self.ratio = [], [], [], []
         self.run = 0
@@ -225,18 +231,24 @@ class TouchMonitor:
 
     def update(self, k: int, q_meas) -> str | None:
         """Feed tick k's measured joints; returns a stop reason (kind) or None to keep going."""
-        c = self.cfg
         hm, j4 = self._measure(k, q_meas)
+        return self.update_h(k, hm, j4)
+
+    def update_h(self, k: int, hm: float, j4: float) -> str | None:
+        """Same as update() from the measured lowest-corner height [m] and J4 lag [deg] (replays of logs)."""
+        c = self.cfg
         lag = hm - self.path.h[k]  # > 0: the fingertips are above where they were told to be
+        if self.lag_start is None:
+            self.lag_start, self.j4_start = lag, j4
         self.h_meas.append(hm); self.lag.append(lag); self.j4.append(j4)
         if self.k0 <= k < self.k1:
             self._buf_lag.append(lag); self._buf_j4.append(j4)
         elif k >= self.k1 and self.lag0 is None:
             self.lag0 = float(np.median(self._buf_lag)) if self._buf_lag else 0.0
             self.j40 = float(np.median(self._buf_j4)) if self._buf_j4 else 0.0
-        dl = lag - (self.lag0 or 0.0)
-        dj4 = abs(j4 - (self.j40 or 0.0))
-        w = 5
+        dl = lag - (self.lag0 if self.lag0 is not None else self.lag_start)
+        dj4 = abs(j4 - (self.j40 if self.j40 is not None else self.j4_start))
+        w = c.speed_window
         ratio = 1.0
         if k >= w:
             vc = (self.path.h[k] - self.path.h[k - w]) * self.rate / w
@@ -250,7 +262,7 @@ class TouchMonitor:
         if dl * 1000 > c.lag_mm and ratio < c.speed_ratio:
             self.run += 1
             if self.run == 1:
-                self.h_first, self.p_first = hm, self._p.copy()
+                self.h_first, self.p_first = hm, None if self._p is None else self._p.copy()
             if self.run >= c.hold_ticks:
                 self.p_touch = self.p_first
                 return self._stop(self._classify(self.h_first), k, self.h_first)
@@ -286,6 +298,33 @@ class TouchMonitor:
                 "ratio": np.array(self.ratio), "lag0_mm": (self.lag0 or 0.0) * 1000, "kind": self.kind,
                 "h_touch": self.h_touch, "k_stop": self.k_stop,
                 "p_touch": None if self.p_touch is None else self.p_touch.tolist()}
+
+
+def replay(log: dict, cfg: TouchConfig, rate: float = RATE_HZ) -> TouchMonitor:
+    """Run the touch rule `cfg` over a saved descent (touch_<k>.npz of grasp/tools/touch_test.py: h_cmd, h_meas,
+    j4_deg) and return the monitor (its .kind: None while the trace never ended on its own, else the stop)."""
+    h_cmd = np.asarray(log["h_cmd"], float)
+    h_meas = np.asarray(log["h_meas"], float)
+    j4 = np.asarray(log["j4_deg"], float)  # only differences are used: any offset is fine
+    path = Path(Q=np.zeros((len(h_cmd), 7)), h=h_cmd, v=np.gradient(h_cmd) * rate if len(h_cmd) > 1 else np.zeros(1),
+                T0=np.eye(4))
+    m = TouchMonitor(None, path, np.array([0.0, 0.0, 1.0]), 0.0, cfg, rate)
+    for k in range(len(h_cmd)):
+        if m.update_h(k, float(h_meas[k]), float(j4[k])):
+            break
+    return m
+
+
+def quiet_lag_mm(logs, cfg: TouchConfig, lo: float = 2.0, hi: float = 20.0, step: float = 0.5) -> float | None:
+    """The smallest lag_mm (other settings from cfg) at which none of the free-air descents `logs` stops."""
+    from dataclasses import replace
+    L = lo
+    while L <= hi + 1e-9:
+        c = replace(cfg, lag_mm=L)
+        if all(replay(lg, c).kind is None for lg in logs):
+            return L
+        L += step
+    return None
 
 
 # -- the skill -----------------------------------------------------------------------------------------------
