@@ -105,6 +105,24 @@ class RidgeTest(unittest.TestCase):
         self.assertGreater(good[0].tip_h, sr.TIP_H + sr.MAX_RAISE)
         self.assertGreater(good[0].hollow, 0)
 
+    def test_nothing_under_lets_a_tall_fold_be_pinched_high_unless_the_lidar_sees_it_solid(self):
+        from grasp import sheet_ridge as sr
+        H = fold(0.12, 0.04)                                        # 12-10 scene A: lifted by hand, wide near the table
+        good, bad = self.find(H, nothing_under=True)                # the operator's word, no LiDAR
+        self.assertTrue(good, [b.veto for b in bad])
+        self.assertGreater(good[0].tip_h, sr.TIP_H + sr.MAX_RAISE)
+        self.assertLessEqual(good[0].width, sr.MAX_WIDTH)
+        self.assertAlmostEqual(good[0].xy[0], FOLD_X, delta=0.006)
+        self.assertGreater(sr.score(good[0], nothing_under=True), sr.score(good[0]))  # raised tips not marked down
+        solid ={"hollow": np.zeros(SHAPE, bool), "solid": np.abs(X - FOLD_X) < 0.03, "higher": np.zeros(SHAPE, bool)}
+        good, bad = self.find(H, hints=solid, nothing_under=True)   # ... but the LiDAR sees something under it
+        self.assertEqual(good, [])
+        self.assertTrue(any(b.veto.startswith("a mound with something solid") for b in bad))
+        box = 0.08 * np.clip(1 - (np.abs(X - FOLD_X) - 0.025) / 0.01, 0, 1)  # a flat top is still a drape
+        good, bad = self.find(box, nothing_under=True)
+        self.assertEqual(good, [])
+        self.assertTrue(any(b.veto.startswith("flat top") for b in bad), [b.veto for b in bad])
+
     def test_grasp_poses_put_the_lowest_fingertip_corner_at_the_tip_height(self):
         from grasp import gripper as grip
         from grasp import sheet_ridge as sr

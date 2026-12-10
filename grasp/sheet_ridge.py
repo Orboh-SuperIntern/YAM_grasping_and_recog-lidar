@@ -14,7 +14,11 @@ fold runs. Here a fold is found from the shape of the height map and the grasp i
      - the open jaws can straddle it: the fingertips at TIP_H above the table, or higher on a broad fold (up to the
        level where it is MAX_WIDTH wide), with at least MIN_GRIP of fold above them;
      - raised at most MAX_RAISE, unless the LiDAR sees the mound hollow: a mound that wide at the base may be the
-       sheet over something (12-10 scenes: crests 10-20 cm up, tops 33-37 mm wide);
+       sheet over something (12-10 scenes: crests 10-20 cm up, tops 33-37 mm wide). The operator may say that
+       nothing is under the sheet (nothing_under, tools --nothing-under, off by default): then a tall fold may be
+       pinched high up, unless the LiDAR sees more solid than hollow under it. 12-10 scene A: the folds Sun lifted
+       by hand stand 17-19 cm and only fit the jaws 12-13 cm up; the camera can't tell them from the sheet over
+       clutter, and a rule that lets them through for every scene picks the 12-07 miss again (Sun chose the switch);
      - a fold, not a pin or a bump: at least MIN_THICK thick half-way up, at least MIN_LENGTH long along the ridge;
      - room for the gripper: nothing over LAND_TOL above the fingertips where the open fingers come down (LAND),
        nothing over BODY_UP where the gripper's body comes down (BODY): else it is the edge of something taller;
@@ -25,7 +29,8 @@ fold runs. Here a fold is found from the shape of the height map and the grasp i
   5. LiDAR hints (only with a confirmed pose, grasp/lidar_pose.py): hollow cells in the cross-section add to the
      score, a face the LiDAR sees under the sheet without the table under it (something solid there) takes away,
      and so do edges only the LiDAR sees (the camera lost them; the jaws could catch them);
-  6. score: height, trailing edge against the pull (pulling there drags the whole sheet, as sheet_snap), narrowness.
+  6. score: height, trailing edge against the pull (pulling there drags the whole sheet, as sheet_snap), narrowness,
+     raised fingertips against it (not with nothing_under).
 
 Grasp frame (grasp/plan.py, GraspGenX): flange origin, +Z approach = straight down, +X closing = across the ridge
 (yaw in [0, 180) deg), +Y = Z x X. A few poses around the chosen ridge point (along it, small yaw changes, the tips a
@@ -43,7 +48,8 @@ TIP_H = 0.008          # fingertips this high above the table [m] (Shreyan's she
 MIN_HEIGHT = 0.03      # a ridge at least this high [m] (as sheet_snap --min-height)
 MAX_WIDTH = 0.070      # the fold at the fingertips' level at most this wide (jaws open 94 mm, 8 mm clear each side) [m]
 MIN_GRIP = 0.025       # at least this much fold above the fingertips [m]
-MAX_RAISE = 0.04       # the fingertips raised at most this over TIP_H, unless the LiDAR sees the mound hollow [m]
+MAX_RAISE = 0.04       # the fingertips raised at most this over TIP_H, unless the LiDAR sees the mound hollow
+                       # (or nothing_under: the operator says nothing is under the sheet) [m]
 TOP_DROP = 0.010       # the top's width is measured this far under the peak [m] ...
 MAX_TOP_WIDTH = 0.040  # ... wider than this = flat top = something under the sheet (drape) [m]
 CURV = 15.0            # curvature across the ridge at least this [1/m] (a 5 cm fold of half-width 3 cm: ~100)
@@ -233,9 +239,9 @@ def footprint_sum(G: np.ndarray, lo: np.ndarray, cell: float, p: np.ndarray, d: 
 
 
 def assess(H: np.ndarray, lo: np.ndarray, cell: float, p: np.ndarray, d: np.ndarray,
-           hints: dict | None = None, foreign: np.ndarray | None = None) -> Ridge:
+           hints: dict | None = None, foreign: np.ndarray | None = None, nothing_under: bool = False) -> Ridge:
     """The cross-section test (module docstring, steps 3-5) for the ridge point p across d. foreign = foreign_grid
-    (or None)."""
+    (or None); nothing_under = the operator says nothing is under the sheet (pinching high up is allowed)."""
     s, h = profile(H, lo, cell, p, d)
     mid = np.abs(s) <= 0.01
     peak = float(np.nanmax(h[mid])) if np.isfinite(h[mid]).any() else float("nan")
@@ -272,7 +278,10 @@ def assess(H: np.ndarray, lo: np.ndarray, cell: float, p: np.ndarray, d: np.ndar
     elif r.width > MAX_WIDTH:
         r.veto = (f"too wide to straddle: {_mm(width_at(s, h, TIP_H))} at the base, still over "
                   f"{1000 * MAX_WIDTH:.0f} mm at {100 * (peak - MIN_GRIP):.1f} cm")
-    elif tip - TIP_H > MAX_RAISE + 1e-9 and r.hollow <= r.solid:
+    elif tip - TIP_H > MAX_RAISE + 1e-9 and nothing_under and r.solid > r.hollow:
+        r.veto = (f"a mound with something solid under it: the LiDAR sees {r.solid} solid, {r.hollow} hollow "
+                  f"(--nothing-under does not override that)")
+    elif tip - TIP_H > MAX_RAISE + 1e-9 and not nothing_under and r.hollow <= r.solid:
         r.veto = (f"a mound {_mm(width_at(s, h, TIP_H + MAX_RAISE))} wide at {100 * (TIP_H + MAX_RAISE):.1f} cm"
                   f": maybe the sheet over something (" + ("the LiDAR sees no hollow under it)" if hints is not None
                                                           else "no LiDAR to see under it)"))
@@ -292,10 +301,12 @@ def assess(H: np.ndarray, lo: np.ndarray, cell: float, p: np.ndarray, d: np.ndar
 
 def find(H: np.ndarray, lo: np.ndarray, cell: float, sheet: np.ndarray, reach: np.ndarray, pull: np.ndarray,
          min_height: float = MIN_HEIGHT, exclude: np.ndarray | None = None, exclude_r: float = 0.08,
-         hints: dict | None = None, foreign: np.ndarray | None = None) -> tuple[list[Ridge], list[Ridge]]:
+         hints: dict | None = None, foreign: np.ndarray | None = None,
+         nothing_under: bool = False) -> tuple[list[Ridge], list[Ridge]]:
     """(pinchable ridges best first, at least SPACING apart; vetoed ridges for the pictures). H = heights above the
     table (NaN unknown), sheet / reach = bool grids, pull = unit base x, y the sheet will be pulled towards,
-    hints = LiDAR grids {"hollow", "solid", "higher"} or None, foreign = foreign_grid or None."""
+    hints = LiDAR grids {"hollow", "solid", "higher"} or None, foreign = foreign_grid or None, nothing_under = the
+    operator says nothing is under the sheet (assess)."""
     Hs = smooth_nan(H)
     curv, across = across_dirs(Hs, cell)
     Hf = np.where(np.isfinite(H), H, Hs)
@@ -317,17 +328,21 @@ def find(H: np.ndarray, lo: np.ndarray, cell: float, sheet: np.ndarray, reach: n
         side = sample(Hs, lo, cell, np.array([xy[k] + cell * d, xy[k] - cell * d]))
         if np.any(np.nan_to_num(side, nan=-1.0) > here + 1e-4):
             continue                                       # not the highest point across: not on the ridge line
-        r = assess(Hf, lo, cell, xy[k], d if (d[1] > 0 or (d[1] == 0 and d[0] > 0)) else -d, hints, foreign)
+        r = assess(Hf, lo, cell, xy[k], d if (d[1] > 0 or (d[1] == 0 and d[0] > 0)) else -d, hints, foreign,
+                   nothing_under)
         r.trailing = float((back[k] - back.min()) / span)
-        r.score = score(r)
+        r.score = score(r, nothing_under)
         (bad if r.veto else good).append(r)
     return spaced(good), spaced(bad)
 
 
-def score(r: Ridge) -> float:
-    """0.5-1 for a pinchable ridge (grasp/plan.py --min-score 0.5 keeps them all)."""
+def score(r: Ridge, nothing_under: bool = False) -> float:
+    """0.5-1 for a pinchable ridge (grasp/plan.py --min-score 0.5 keeps them all). Raised fingertips count against
+    it (the sheet may be over something) unless the operator says nothing is under the sheet: 12-10 scene A, the
+    first choice was then on the fold Sun lifted, not on a lower crest beside it."""
+    raised = 0.0 if nothing_under else 0.10 * np.clip((r.tip_h - TIP_H) / 0.04, 0, 1)
     s = (0.55 + 0.15 * np.clip((r.height - MIN_HEIGHT) / 0.07, 0, 1) + 0.15 * r.trailing
-         + 0.10 * np.clip(1 - r.width / MAX_WIDTH, 0, 1) - 0.10 * np.clip((r.tip_h - TIP_H) / 0.04, 0, 1)
+         + 0.10 * np.clip(1 - r.width / MAX_WIDTH, 0, 1) - raised
          + (0.15 if r.hollow else 0.0) - (0.25 if r.solid and not r.hollow else 0.0) - (0.05 if r.higher else 0.0))
     return float(np.clip(s, 0.5, 1.0))
 

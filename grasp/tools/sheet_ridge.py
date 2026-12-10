@@ -22,6 +22,9 @@ grasp/tools/sheet_loop.py can use either; the grasps come from grasp/sheet_ridge
 
 --lidar auto (default): the LiDAR's hints when its pose is confirmed (grasp/lidar_pose.py), else the camera alone;
 on: exit 4 when the LiDAR cannot be used; off: the camera alone (no LiDAR snapshot).
+--nothing-under (off by default): the operator has checked that nothing is under the sheet, so a tall fold too wide
+near the table may be pinched high up even when the LiDAR can't see under it (grasp/sheet_ridge.py, MAX_RAISE; 12-10
+scene A: folds lifted by hand, 17-19 cm). Leave it off when the sheet may lie over clutter (12-07).
 Exit codes: 0 = grasps written, 1 = no sheet seen, 2 = sheet not in reach, 3 = no fold to pinch, 4 = LiDAR failed.
 """
 from __future__ import annotations
@@ -124,7 +127,7 @@ def check_poses(Tb: np.ndarray, pts_b: np.ndarray, n_t: np.ndarray, d_t: float, 
     return ok
 
 
-def pictures(d: str, color, K, T_bc, view, H, good, bad, chosen, drop, cables=None) -> None:
+def pictures(d: str, color, K, T_bc, view, H, good, bad, chosen, drop, cables=None, nothing_under=False) -> None:
     """ridge.png (top-down) and ridge_snap.jpg (stand image; thin dark lines taken for cables in orange)."""
     import cv2
 
@@ -149,7 +152,8 @@ def pictures(d: str, color, K, T_bc, view, H, good, bad, chosen, drop, cables=No
         cv2.circle(big, px(drop), 6, (255, 0, 255), 2)
     big = np.ascontiguousarray(np.rot90(big, k))
     lines = [f"ridges: {len(good)} pinchable (green), {len(bad)} vetoed (red)",
-             "LiDAR hints: " + ("on" if view.lidar_ok else "off (" + "; ".join(view.pose.tried)[:50] + ")")]
+             "LiDAR hints: " + ("on" if view.lidar_ok else "off (" + "; ".join(view.pose.tried)[:50] + ")")
+             + ("; --nothing-under: high pinches allowed" if nothing_under else "")]
     if chosen is not None:
         lines += [f"chosen: {100 * chosen.height:.1f} cm high, {1000 * chosen.width:.0f} mm wide at the tips "
                   f"({100 * chosen.tip_h:.1f} cm), top {1000 * chosen.top_width:.0f} mm",
@@ -201,6 +205,9 @@ def main(argv=None) -> int:
     ap.add_argument("--pull-max", type=float, default=0.40)
     ap.add_argument("--exclude-xy", default="", help="'x,y;x,y' base [m]: spots where a grasp already failed")
     ap.add_argument("--exclude-r", type=float, default=0.08)
+    ap.add_argument("--nothing-under", action="store_true",
+                    help="the operator checked that nothing is under the sheet: allow pinching tall folds high up "
+                         "(off by default; leave it off when the sheet may lie over clutter)")
     a = ap.parse_args(argv)
     import cv2
 
@@ -264,8 +271,11 @@ def main(argv=None) -> int:
     pull = pull_dir(T_bc, a.pull)
     lines = thin_dark_lines(color)
     H, foreign = ridge_grids(view, mask, lines)
+    if a.nothing_under:
+        print("[sheet-ridge] --nothing-under: the operator says nothing is under the sheet → tall folds may be "
+              "pinched high up", flush=True)
     good, bad = sr.find(H, view.lo, view.cell, sheet, reach & view.area, pull, a.min_height,
-                        parse_xy_list(a.exclude_xy), a.exclude_r, hint_grids(view), foreign)
+                        parse_xy_list(a.exclude_xy), a.exclude_r, hint_grids(view), foreign, a.nothing_under)
 
     Cb = view.Cb
     chosen, G, S = None, None, None
@@ -291,7 +301,8 @@ def main(argv=None) -> int:
         ob_b = Cb[near]
         centre = (ob_b[:, :2].min(0) + ob_b[:, :2].max(0)) / 2      # plan_place.py moves this to --at
         drop_at = drop + (centre - chosen.xy)
-    pictures(d, color, K, T_bc, view, H, good, bad, chosen, drop if drop is not None else np.zeros(2), lines)
+    pictures(d, color, K, T_bc, view, H, good, bad, chosen, drop if drop is not None else np.zeros(2), lines,
+             a.nothing_under)
     for r in bad[:4]:
         print(f"[sheet-ridge] vetoed at {np.round(r.xy, 3).tolist()}: {r.veto}", flush=True)
     if chosen is None:
@@ -312,7 +323,7 @@ def main(argv=None) -> int:
                        "grasp_uv": [round(float(uv[0] / uv[2]), 1), round(float(uv[1] / uv[2]), 1)],
                        "ridge": {**ridge, "yaw_deg": round(chosen.yaw_deg, 1)}, "grasps": int(len(S))},
             "sheet_frac": round(float(mask.mean()), 4), "model": os.path.abspath(resolve_model(a.model)),
-            "lidar": {"used": view.lidar_ok, "pose": view.pose.as_dict()},
+            "lidar": {"used": view.lidar_ok, "pose": view.pose.as_dict()}, "nothing_under": bool(a.nothing_under),
             "ridges": {"pinchable": len(good), "vetoed": len(bad)}}
     json.dump(pick, open(os.path.join(d, "pick.json"), "w"), indent=1)
     print(f"[sheet-ridge] {d}: fold at base {np.round(chosen.xy, 3).tolist()}, {100 * chosen.height:.1f} cm high, "
