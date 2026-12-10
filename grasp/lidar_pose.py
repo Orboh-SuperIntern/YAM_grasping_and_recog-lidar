@@ -65,6 +65,8 @@ class Pose:
 
     def lines(self) -> list[str]:
         """Two short lines for the console and the pictures."""
+        if self.tried == ["no LiDAR scan"]:
+            return ["no LiDAR scan: camera only"]
         if not self.ok:
             return ["LiDAR NOT USED (camera only): no pose passes,", "recalibrate: " + "; ".join(self.tried)[:60]]
         t, c = self.track or {}, self.check or {}

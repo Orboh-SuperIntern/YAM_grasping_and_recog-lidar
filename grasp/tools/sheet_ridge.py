@@ -1,0 +1,330 @@
+#!/usr/bin/env python3
+"""Where to pinch the plastic sheet: a fold's ridge from the stand camera (+ the LiDAR), grasps built across it
+(LiDAR plan step P3, 2026-12-10, Sun). **Moves nothing.** The same job and outputs as grasp/tools/sheet_snap.py, so
+grasp/tools/sheet_loop.py can use either; the grasps come from grasp/sheet_ridge.py instead of GraspGenX:
+
+  capture (stand camera, no hole filling: it paints table depth into the shadows; + a LiDAR snapshot unless
+  --lidar off) → sheet mask (grasp/sheet_seg.py) and cables (thin dark lines: the mask counts a cable lying on the
+  sheet as sheet) → grids (grasp/lidar_view.py) → ridges → the best pinchable one whose grasps clear the table, the
+  keep-out boxes and the fold (jaw clearance) → in the capture folder:
+    object.npy      the camera's points within --patch of the ridge point (camera frame)
+    grasps_cam.npz  G (N, 4, 4) flange poses in the camera frame, S scores: grasp/plan.py uses them when run
+                    without --reinfer (add --center-tol 0.05 --jaw-clear 0.008)
+    pick.json       as sheet_snap (grasp point, pull side, drop point for plan_place.py --at) + "ridge"
+    ridge.png       top-down: heights, the ridges (green = pinchable, red = vetoed with why), the chosen jaws;
+                    ridge_snap.jpg the stand image with the grasp point, the jaws, the drop point and the
+                    cables found (orange)
+
+    PYTHONPATH=. $PY grasp/tools/sheet_ridge.py --model seg.pt                       # capture now
+    PYTHONPATH=. $PY grasp/tools/sheet_ridge.py --model seg.pt --cap grasp/runs/X    # reuse a capture
+    PYTHONPATH=. $PY grasp/plan.py grasp/runs/X --center-tol 0.05 --jaw-clear 0.008 --min-score 0.5 --no-render
+  last lines "PULL side dist", "CAP dir", "GRASP x,y", "DROP x,y" (base), as sheet_snap.
+
+--lidar auto (default): the LiDAR's hints when its pose is confirmed (grasp/lidar_pose.py), else the camera alone;
+on: exit 4 when the LiDAR cannot be used; off: the camera alone (no LiDAR snapshot).
+Exit codes: 0 = grasps written, 1 = no sheet seen, 2 = sheet not in reach, 3 = no fold to pinch, 4 = LiDAR failed.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+import time
+
+import numpy as np
+
+REPO = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
+sys.path.insert(0, REPO)
+
+RUNS = os.path.join(REPO, "grasp", "runs")
+NO_SHEET, NOT_IN_REACH, NO_FOLD, LIDAR_FAILED = 1, 2, 3, 4
+STALE = ("object.npy", "pick.json", "grasps_cam.npz", "plan.json", "floor_plane.json")
+MAX_RIDGES = 6        # ridges tried in score order until one has grasps that pass the checks
+
+
+def capture_into(d: str, lidar: bool, serial: str | None) -> int:
+    """A new capture into folder d: camera (one frame, no hole filling) + LiDAR snapshot, or the camera alone."""
+    if lidar:
+        from grasp.tools.lidar_calib import cmd_capture
+        return cmd_capture(argparse.Namespace(out=d, seconds=1.0, no_imu=True, tries=3, serial=serial,
+                                              min_valid=0.93, frames=1))
+    from grasp.capture import capture, save_capture
+    serial = serial or os.environ.get("GRASP_CAMERA_SERIAL")
+    color, depth, K, intr = capture(**({"serial": serial} if serial else {}), hole_fill=False)
+    save_capture(d, color, depth, K, intr)
+    return 0
+
+
+def hint_grids(view) -> dict | None:
+    """LiDAR hints for grasp/sheet_ridge.py (only with a confirmed pose)."""
+    from grasp import lidar_fuse as lf
+    if not view.lidar_ok:
+        return None
+    f = view.f
+    with np.errstate(invalid="ignore"):
+        solid = f["under"] & ~f["hollow"] & (view.lid.bottom > lf.TABLE_BAND)
+    return {"hollow": f["hollow"], "solid": solid, "higher": f["higher"]}
+
+
+FOREIGN_DILATE = 2    # the sheet mask grown by this before "not sheet" [px] (its own edge pixels are not foreign)
+LINE_K = 13           # cables: thin dark lines, darker by LINE_JUMP than within LINE_K px (black-hat on brightness) ...
+LINE_JUMP = 45
+LINE_MAX_V = 115      # ... at most this bright (HSV V) ...
+LINE_MIN_LEN = 50     # ... in pieces at least this long [px] ...
+LINE_MAX_W = 9        # ... and on average at most this wide [px]
+
+
+def thin_dark_lines(color: np.ndarray) -> np.ndarray:
+    """Pixels of thin dark lines (cables): the sheet segmenter counts a cable lying on the sheet as sheet (12-07: the
+    picks sat where the arm's cable crosses a fold). Long thin pieces only, so the sheet's creases mostly stay out."""
+    import cv2
+    v = cv2.cvtColor(color, cv2.COLOR_BGR2HSV)[..., 2]
+    bh = cv2.morphologyEx(v, cv2.MORPH_BLACKHAT, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (LINE_K, LINE_K)))
+    n, lab, st, _ = cv2.connectedComponentsWithStats(((bh > LINE_JUMP) & (v < LINE_MAX_V)).astype(np.uint8), 8)
+    long_ = np.maximum(st[:, 2], st[:, 3])
+    keep = (long_ >= LINE_MIN_LEN) & (st[:, 4] < LINE_MAX_W * long_)
+    keep[0] = False
+    return keep[lab]
+
+
+def ridge_grids(view, mask: np.ndarray, lines: np.ndarray | None = None) -> tuple[np.ndarray, np.ndarray]:
+    """(heights, foreign) for the ridge search (grasp/sheet_ridge.py step 1 and the footprint check): heights above
+    the table from the camera's points on the sheet (mask eroded, cables out) or on the table, the LiDAR's (when its
+    pose is confirmed) where the camera saw nothing; foreign = per cell, camera points off the sheet or on a cable
+    (lines = thin_dark_lines) yet above the table."""
+    from scipy import ndimage
+
+    from grasp import lidar_view as lv
+    from grasp import sheet_ridge as sr
+    h = view.heights(view.Cb)
+    inb = (h > lv.BAND[0]) & (h < lv.BAND[1])
+    lines = np.zeros(mask.shape, bool) if lines is None else lines
+    on = sr.erode_mask(mask & ~lines)[view.v, view.u]
+    cam, cam_n = sr.sheet_heights(h[inb], view.Cb[inb, :2], on[inb], view.lo, view.shape, view.cell)
+    off = (~ndimage.binary_dilation(mask, iterations=FOREIGN_DILATE) | lines)[view.v, view.u]
+    foreign = sr.foreign_grid(view.Cb[inb, :2], h[inb], off[inb], view.lo, view.shape, view.cell)
+    return sr.height_map(cam, view.lid_med if view.lidar_ok else None, cam_n), foreign
+
+
+def check_poses(Tb: np.ndarray, pts_b: np.ndarray, n_t: np.ndarray, d_t: float, jaw_clear: float) -> np.ndarray:
+    """Which flange poses (base) keep the fingertip corners >= 6 mm over the table, stay out of the keep-out boxes and
+    keep jaw_clear between the open jaws and the sheet (grasp/plan.py's own checks, run early)."""
+    from grasp import arm as armcfg
+    from grasp import gripper as grip
+    from grasp.depth import jaw_clearance
+    from grasp.plan import in_keepout, tip_corners
+    boxes = armcfg.keepout_boxes()
+    ok = np.zeros(len(Tb), bool)
+    for i, T in enumerate(Tb):
+        c = tip_corners(T)
+        tcp = T[:3, 3] + grip.TCP * T[:3, 2]
+        ok[i] = (float(np.min(c @ n_t + d_t)) >= 0.006 and not (boxes and in_keepout(np.vstack([c, T[:3, 3]]), boxes))
+                 and jaw_clearance((pts_b - tcp) @ T[:3, :3], grip.MAX_OPEN / 2) >= jaw_clear)
+    return ok
+
+
+def pictures(d: str, color, K, T_bc, view, H, good, bad, chosen, drop, cables=None) -> None:
+    """ridge.png (top-down) and ridge_snap.jpg (stand image; thin dark lines taken for cables in orange)."""
+    import cv2
+
+    from grasp import lidar_fuse as lf
+    from grasp.tools.lidar_overlay import SCALE, heat
+    k = lf.display_turn(T_bc)
+    im = heat(H, 0, 0.15)
+    im[~view.area] = (im[~view.area] * 0.35).astype(np.uint8)
+    big = cv2.resize(im, (im.shape[1] * SCALE, im.shape[0] * SCALE), interpolation=cv2.INTER_NEAREST)
+
+    def px(xy):
+        return int(round((xy[0] - view.lo[0]) / view.cell * SCALE)), int(round((xy[1] - view.lo[1]) / view.cell * SCALE))
+    for rs, col in ((bad, (0, 0, 255)), (good, (0, 255, 0))):
+        for r in rs:
+            a, b = r.xy - 0.02 * r.across, r.xy + 0.02 * r.across
+            cv2.line(big, px(a), px(b), col, 1)
+    if chosen is not None:
+        h = 0.047
+        a, b = chosen.xy - h * chosen.across, chosen.xy + h * chosen.across
+        cv2.line(big, px(a), px(b), (255, 255, 255), 3)
+        cv2.circle(big, px(chosen.xy), 6, (255, 255, 255), 2)
+        cv2.circle(big, px(drop), 6, (255, 0, 255), 2)
+    big = np.ascontiguousarray(np.rot90(big, k))
+    lines = [f"ridges: {len(good)} pinchable (green), {len(bad)} vetoed (red)",
+             "LiDAR hints: " + ("on" if view.lidar_ok else "off (" + "; ".join(view.pose.tried)[:50] + ")")]
+    if chosen is not None:
+        lines += [f"chosen: {100 * chosen.height:.1f} cm high, {1000 * chosen.width:.0f} mm wide at the tips "
+                  f"({100 * chosen.tip_h:.1f} cm), top {1000 * chosen.top_width:.0f} mm",
+                  f"yaw {chosen.yaw_deg:.0f} deg, score {chosen.score:.2f}, hollow {chosen.hollow}, "
+                  f"solid {chosen.solid}, higher {chosen.higher}, not sheet {chosen.foreign}"]
+    lines += [f"vetoed: {r.veto[:70]}" for r in bad[:3]]
+    panel = np.zeros((22 + 19 * len(lines), max(big.shape[1], 620), 3), np.uint8)
+    for i, s in enumerate(lines):
+        cv2.putText(panel, s, (6, 18 + 19 * i), cv2.FONT_HERSHEY_SIMPLEX, 0.45, (230, 230, 230), 1, cv2.LINE_AA)
+    out = np.zeros((big.shape[0] + panel.shape[0], panel.shape[1], 3), np.uint8)
+    out[:big.shape[0], :big.shape[1]] = big
+    out[big.shape[0]:] = panel
+    cv2.imwrite(os.path.join(d, "ridge.png"), out)
+    vis = color.copy()
+    if cables is not None:
+        vis[cables] = (0, 140, 255)
+    if chosen is not None:
+        z = sr_table_z(view, chosen.xy)
+        for p, col, rad in (((chosen.xy - 0.047 * chosen.across), (255, 255, 255), 4),
+                            ((chosen.xy + 0.047 * chosen.across), (255, 255, 255), 4),
+                            (chosen.xy, (0, 255, 0), 8), (drop, (255, 0, 255), 8)):
+            q = np.linalg.inv(T_bc) @ np.r_[p, z + chosen.height, 1.0]
+            uv = K @ q[:3]
+            cv2.circle(vis, (int(uv[0] / uv[2]), int(uv[1] / uv[2])), rad, col, 3)
+    cv2.imwrite(os.path.join(d, "ridge_snap.jpg"), vis)
+
+
+def sr_table_z(view, xy) -> float:
+    from grasp.sheet_ridge import table_z
+    return table_z(view.n_t, view.d_t, xy)
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("--model", default=os.environ.get("GRASP_SHEET_SEG", ""), help="sheet segmenter (GRASP_SHEET_SEG)")
+    ap.add_argument("--cap", default=None, help="reuse this capture folder (its old outputs are replaced)")
+    ap.add_argument("--serial", default=None)
+    ap.add_argument("--lidar", choices=["auto", "on", "off"], default="auto")
+    ap.add_argument("--band", default=os.environ.get("GRASP_BAND", "-0.30,0.40,-0.50,-0.12"), help="x0,x1,y0,y1 base [m]")
+    ap.add_argument("--patch", type=float, default=0.05, help="object.npy: camera points within this of the ridge [m]")
+    ap.add_argument("--border", type=int, default=15, help="ignore sheet pixels this close to the image border [px]")
+    ap.add_argument("--min-height", type=float, default=0.03)
+    ap.add_argument("--jaw-clear", type=float, default=0.008)
+    ap.add_argument("--pull", default="auto", choices=["auto", "left", "right", "up", "down"])
+    ap.add_argument("--pull-choices", default="left,right")
+    ap.add_argument("--pull-dist", type=float, default=None)
+    ap.add_argument("--pull-margin", type=float, default=0.08)
+    ap.add_argument("--pull-min", type=float, default=0.10)
+    ap.add_argument("--pull-max", type=float, default=0.40)
+    ap.add_argument("--exclude-xy", default="", help="'x,y;x,y' base [m]: spots where a grasp already failed")
+    ap.add_argument("--exclude-r", type=float, default=0.08)
+    a = ap.parse_args(argv)
+    import cv2
+
+    from grasp import gripper as grip
+    from grasp import lidar_pose as lp
+    from grasp import lidar_view as lv
+    from grasp import sheet_frame
+    from grasp import sheet_ridge as sr
+    from grasp.capture import load_capture
+    from grasp.plan import t_base_cam, tip_corners
+    from grasp.sheet_seg import SheetSegmenter
+    from grasp.tools.lidar_calib import T_BASE_LIDAR
+    from grasp.tools.lidar_overlay import read_json, resolve_model
+    from grasp.tools.sheet_snap import clear_border, parse_xy_list, pull_dir
+
+    d = a.cap or os.path.join(RUNS, f"cap_ridge_{time.strftime('%Y%m%d_%H%M%S')}")
+    if not a.cap:
+        rc = capture_into(d, a.lidar != "off", a.serial)
+        if rc:
+            return rc
+    for stale in STALE:
+        if os.path.exists(os.path.join(d, stale)):
+            os.remove(os.path.join(d, stale))
+    color, depth, K = load_capture(d)
+    meta_p = os.path.join(d, "meta.json")
+    T_bc = np.array(read_json(meta_p)["T_base_cam"]) if os.path.exists(meta_p) else t_base_cam()
+    mask = clear_border(SheetSegmenter(resolve_model(a.model)).mask(color), a.border)
+    cv2.imwrite(os.path.join(d, "sheet_mask.png"), (mask * 255).astype(np.uint8))
+    if int((mask & (depth > 0)).sum()) < 200:
+        print("[sheet-ridge] no sheet seen → nothing to pick")
+        return NO_SHEET
+
+    lid_p = os.path.join(d, "lidar.npz")
+    use_lidar = a.lidar != "off" and os.path.exists(lid_p)
+    calib = read_json(T_BASE_LIDAR) if os.path.exists(T_BASE_LIDAR) else None
+    lidar = ref = None
+    if use_lidar and calib is not None:
+        z = np.load(lid_p)
+        lidar = {k: z[k] for k in z.files}
+        rp = os.path.join(calib.get("capture", ""), "lidar.npz")
+        if os.path.isfile(rp):
+            rz = np.load(rp)
+            ref = {"points": rz["points"], "gravity": rz["gravity"] if "gravity" in rz.files else None}
+    view = lv.build(depth, K, T_bc, lidar, calib, ref, lp.load_last_good() if lidar is not None else None)
+    print("[sheet-ridge] " + " / ".join(view.pose.lines()), flush=True)
+    if a.lidar == "on" and not view.lidar_ok:
+        print("[sheet-ridge] --lidar on, but the LiDAR cannot be used: " + "; ".join(view.pose.tried), flush=True)
+        return LIDAR_FAILED
+
+    sheet = lv.sheet_cells(view, mask)
+    x0, x1, y0, y1 = (float(s) for s in a.band.split(","))
+    xs = view.lo[0] + (np.arange(view.shape[1]) + 0.5) * view.cell
+    ys = view.lo[1] + (np.arange(view.shape[0]) + 0.5) * view.cell
+    reach = (xs[None, :] >= x0) & (xs[None, :] <= x1) & (ys[:, None] >= y0) & (ys[:, None] <= y1)
+    if int((sheet & reach).sum()) < 20:
+        print(f"[sheet-ridge] the sheet is not in reach (GRASP_BAND {a.band}) → nothing to pick")
+        return NOT_IN_REACH
+    has_frame = os.path.exists(sheet_frame.CONFIG)
+    if a.pull == "auto":
+        a.pull = sheet_frame.choose_pull(mask, tuple(a.pull_choices.split(","))) if has_frame else "left"
+    pull = pull_dir(T_bc, a.pull)
+    lines = thin_dark_lines(color)
+    H, foreign = ridge_grids(view, mask, lines)
+    good, bad = sr.find(H, view.lo, view.cell, sheet, reach & view.area, pull, a.min_height,
+                        parse_xy_list(a.exclude_xy), a.exclude_r, hint_grids(view), foreign)
+
+    Cb = view.Cb
+    chosen, G, S = None, None, None
+    for r in good[:MAX_RIDGES]:
+        Tb, Sb = sr.grasp_poses(r, view.n_t, view.d_t, grip.TIP, corners=tip_corners)
+        near = Cb[np.linalg.norm(Cb[:, :2] - r.xy, axis=1) < 0.12]
+        ok = check_poses(Tb, near, view.n_t, view.d_t, a.jaw_clear)
+        if ok.any():
+            chosen, G, S = r, np.einsum("ij,njk->nik", np.linalg.inv(T_bc), Tb[ok]), Sb[ok]
+            break
+        r.veto = "no grasp clears the table, the keep-out boxes and the fold"
+        bad.append(r)
+    drop = None
+    if chosen is not None:
+        Pc = (Cb - T_bc[:3, 3]) @ T_bc[:3, :3]                      # camera frame
+        near = np.linalg.norm(Cb[:, :2] - chosen.xy, axis=1) < a.patch
+        obj = Pc[near].astype(np.float32)
+        if a.pull_dist is None:
+            out_d = (sheet_frame.exit_distance(sheet_frame.polygon_on_table(K, T_bc, sr_table_z(view, chosen.xy)),
+                                               chosen.xy, pull) if has_frame else 0.15)
+            a.pull_dist = float(np.clip(out_d + a.pull_margin, a.pull_min, a.pull_max))
+        drop = chosen.xy + a.pull_dist * pull
+        ob_b = Cb[near]
+        centre = (ob_b[:, :2].min(0) + ob_b[:, :2].max(0)) / 2      # plan_place.py moves this to --at
+        drop_at = drop + (centre - chosen.xy)
+    pictures(d, color, K, T_bc, view, H, good, bad, chosen, drop if drop is not None else np.zeros(2), lines)
+    for r in bad[:4]:
+        print(f"[sheet-ridge] vetoed at {np.round(r.xy, 3).tolist()}: {r.veto}", flush=True)
+    if chosen is None:
+        print(f"[sheet-ridge] no fold to pinch: {len(good)} ridges, none with a grasp that passes; "
+              f"{len(bad)} vetoed (see ridge.png)")
+        return NO_FOLD
+    np.save(os.path.join(d, "object.npy"), obj)
+    np.savez(os.path.join(d, "grasps_cam.npz"), G=G, S=S)
+    gz = sr_table_z(view, chosen.xy) + chosen.height
+    q = np.linalg.inv(T_bc) @ np.r_[chosen.xy, gz, 1.0]
+    uv = K @ q[:3]
+    ridge = {k: (round(float(v), 4) if isinstance(v, float) else v) for k, v in vars(chosen).items()
+             if k not in ("xy", "across", "notes")}
+    pick = {"chosen": {"name": "sheet", "material": "composite", "conf": 1.0, "isolated": False, "picker": "ridge",
+                       "grasp_xyz_base": [round(float(chosen.xy[0]), 4), round(float(chosen.xy[1]), 4), round(gz, 4)],
+                       "fold_height_m": round(chosen.height, 4), "n_pts": int(len(obj)), "pull": a.pull,
+                       "drop_xy_base": drop_at.round(4).tolist(), "drop_grasp_xy_base": drop.round(4).tolist(),
+                       "grasp_uv": [round(float(uv[0] / uv[2]), 1), round(float(uv[1] / uv[2]), 1)],
+                       "ridge": {**ridge, "yaw_deg": round(chosen.yaw_deg, 1)}, "grasps": int(len(S))},
+            "sheet_frac": round(float(mask.mean()), 4), "model": os.path.abspath(resolve_model(a.model)),
+            "lidar": {"used": view.lidar_ok, "pose": view.pose.as_dict()},
+            "ridges": {"pinchable": len(good), "vetoed": len(bad)}}
+    json.dump(pick, open(os.path.join(d, "pick.json"), "w"), indent=1)
+    print(f"[sheet-ridge] {d}: fold at base {np.round(chosen.xy, 3).tolist()}, {100 * chosen.height:.1f} cm high, "
+          f"{1000 * chosen.width:.0f} mm wide at the tips ({100 * chosen.tip_h:.1f} cm), yaw {chosen.yaw_deg:.0f} deg, "
+          f"score {chosen.score:.2f}; {len(S)} grasps → pull {a.pull} {a.pull_dist:.2f} m"
+          + (f"; LiDAR: hollow {chosen.hollow}, solid {chosen.solid}" if view.lidar_ok else "; camera only"))
+    print(f"PULL {a.pull} {a.pull_dist:.3f}")
+    print(f"CAP {d}")
+    print(f"GRASP {chosen.xy[0]:.3f},{chosen.xy[1]:.3f}")
+    print(f"DROP {drop_at[0]:.3f},{drop_at[1]:.3f}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

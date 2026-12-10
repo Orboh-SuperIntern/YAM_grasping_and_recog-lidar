@@ -95,14 +95,17 @@ def work_area(K: np.ndarray, T_bc: np.ndarray, table_z: float, cell: float, arm_
     return poly, lo, shape, (area > 0) & (np.hypot(xs[None, :], ys[:, None]) > arm_radius)
 
 
-def build(depth_m: np.ndarray, K: np.ndarray, T_bc: np.ndarray, lidar: dict, calib_doc: dict, ref: dict | None,
+def build(depth_m: np.ndarray, K: np.ndarray, T_bc: np.ndarray, lidar: dict | None, calib_doc: dict | None,
+          ref: dict | None,
           last_good: dict | None = None, cell: float = lf.CELL, arm_radius: float = 0.22,
           min_dist: float | None = None, track_room: bool = True, lidar_after: np.ndarray | None = None) -> View:
-    """The grids for one capture. lidar = {"points", "intensity", "gravity" (may be missing)} in the LiDAR frame;
-    ref = the calibration's scan {"points", "gravity"} or None; lidar_after = a second LiDAR scan taken after the
-    camera frame (LiDAR frame) for the moving-scene check."""
+    """The grids for one capture. lidar = {"points", "intensity", "gravity" (may be missing)} in the LiDAR frame, or
+    None for the camera alone; ref = the calibration's scan {"points", "gravity"} or None; lidar_after = a second
+    LiDAR scan taken after the camera frame (LiDAR frame) for the moving-scene check."""
     min_dist = lf.LIDAR_MIN_DIST if min_dist is None else min_dist
     Cb, v, u = camera_points(depth_m, K, T_bc)
+    calib_doc = calib_doc or {"T_base_lidar": np.eye(4).tolist()}
+    lidar = lidar if lidar is not None else {"points": np.zeros((0, 3)), "no_lidar": True}
     pts = np.asarray(lidar["points"])
     keepL = np.linalg.norm(pts, axis=1) > HOUSING
     L = pts[keepL]
@@ -121,9 +124,12 @@ def build(depth_m: np.ndarray, K: np.ndarray, T_bc: np.ndarray, lidar: dict, cal
     cam_med = lf.cell_median(Cb[inb], hc[inb], lo, shape, cell)
     flat = lp.flat_cells(cam_med, cam.n, area)
     T_calib = np.array(calib_doc["T_base_lidar"])
-    pose = lp.estimate(L, gravity, T_calib, ref, cam_med, flat, lo, cell, n_t, d_t,
-                       (poly.min(0) - 0.10, poly.max(0) + 0.10), last_good=last_good, track_room=track_room,
-                       min_dist=min_dist)
+    if lidar.get("no_lidar"):
+        pose = lp.Pose(T_calib, lp.REFUSED, "", tried=["no LiDAR scan"])
+    else:
+        pose = lp.estimate(L, gravity, T_calib, ref, cam_med, flat, lo, cell, n_t, d_t,
+                           (poly.min(0) - 0.10, poly.max(0) + 0.10), last_good=last_good, track_room=track_room,
+                           min_dist=min_dist)
     T_bl = pose.T_base_lidar
     Lb = L @ T_bl[:3, :3].T + T_bl[:3, 3]
     hl = Lb @ n_t + d_t
