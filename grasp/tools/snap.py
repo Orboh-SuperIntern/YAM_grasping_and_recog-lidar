@@ -207,6 +207,17 @@ def clean_points(pts: np.ndarray, p: SegParams = SegParams()) -> np.ndarray:
     return np.asarray(pc.points, dtype=np.float32)
 
 
+def station_filter(m: np.ndarray, sheet: np.ndarray | None, frame: np.ndarray | None, sheet_frac: float = 0.5) -> str | None:
+    """Why a YOLOE mask m is not an object to clear off the station (None = keep it): mostly on the sheet mask (the
+    tarp itself), or mostly outside the tape frame (already off the station: bins, the arm's base). 2026-12-10 Sun."""
+    n = max(int(m.sum()), 1)
+    if sheet is not None and (m & sheet).sum() > sheet_frac * n:
+        return f"sheet ({(m & sheet).sum() / n:.0%} of it on the sheet mask)"
+    if frame is not None and (m & frame).sum() < 0.5 * n:
+        return "outside the tape frame"
+    return None
+
+
 def pick_target(a, img, depth, K, tbc, d):
     """Generalized heap sorter (2026-11-23): YOLOE-26 prompt-free gives every object's mask in one shot (no text
     prompts to tune, unlike --perceive's Grounding DINO), and each is back-projected to 3D the same way --perceive
@@ -249,6 +260,18 @@ def pick_target(a, img, depth, K, tbc, d):
     cands = []
     n_plane = 0
     n_border = 0
+    # 2026-12-10 Sun (station_clear.py): the tarp under the objects is not an object to sort (it is pulled off
+    # separately), and things outside the white tape frame (bins, the arm's base) are already off the station
+    sheet_px = frame_px = None
+    if getattr(a, "not_sheet", None):
+        sheet_px = cv2.imread(a.not_sheet, cv2.IMREAD_GRAYSCALE) > 127
+        if sheet_px.shape != depth.shape:
+            sheet_px = cv2.resize(sheet_px.astype(np.uint8), (depth.shape[1], depth.shape[0]),
+                                  interpolation=cv2.INTER_NEAREST).astype(bool)
+    if getattr(a, "in_frame", False):
+        from grasp import sheet_frame
+        frame_px = sheet_frame.inside_mask(depth.shape)
+    n_sheet = n_out = 0
 
     def _why(i, reason):  # GRASP_SNAP_DEBUG=1 で、どの mask を何で外したかを出す
         if os.environ.get("GRASP_SNAP_DEBUG"):
@@ -264,6 +287,12 @@ def pick_target(a, img, depth, K, tbc, d):
         if b > 0 and (fm[:b].any() or fm[-b:].any() or fm[:, :b].any() or fm[:, -b:].any()):
             n_border += 1
             _why(i, "border")
+            continue
+        why = station_filter(fm, sheet_px, frame_px, getattr(a, "sheet_frac", 0.5))
+        if why:
+            n_sheet += why.startswith("sheet")
+            n_out += why.startswith("outside")
+            _why(i, why)
             continue
         # いちばん大きいつながった領域だけを残す（2026-11-23: バーの mask に重量計の縁の細い切れ端が付き、縁と縁の距離が 0 になった）
         nl, lab, stats, _ = cv2.connectedComponentsWithStats(m.astype(np.uint8), connectivity=8)
@@ -322,6 +351,10 @@ def pick_target(a, img, depth, K, tbc, d):
         print(f"[snap] yoloe: 画面の縁に掛かるので外した mask {n_border} 個", flush=True)
     if n_plane:
         print(f"[snap] yoloe: 床の面（RANSAC）の上の平らな領域として外した mask {n_plane} 個", flush=True)
+    if n_sheet:
+        print(f"[snap] yoloe: masks dropped as the sheet (tarp), not objects: {n_sheet}", flush=True)
+    if n_out:
+        print(f"[snap] yoloe: masks dropped as outside the tape frame: {n_out}", flush=True)
     # 2026-11-23 Shreyan: 旧い切り出しと同じく、腕の届く範囲（--band）の外と、ロボット自身の腕・爪（--self-q）を候補から外す。
     # 外さないと、胸のカメラに写った自分のグリッパー（机から 13 cm）が「積みのいちばん上」として選ばれた
     if cands and a.band != "none":
@@ -457,6 +490,11 @@ def main(argv=None) -> int:
     ap.add_argument("--plane-frac", type=float, default=0.6,
                     help="--yoloe: 深度のある画素のうち床の面の上の割合がこれより多い mask は、床・マットとして対象を選ぶ前に外す")
     ap.add_argument("--obj-height", type=float, default=0.02, help="--yoloe: assumed object height [m] when its depth is missing")
+    ap.add_argument("--not-sheet", default=None, help="--yoloe: a sheet mask (PNG, white = sheet, grasp/sheet_seg.py): masks "
+                    "mostly on it are the tarp, not objects to sort (grasp/tools/station_clear.py)")
+    ap.add_argument("--sheet-frac", type=float, default=0.5, help="--not-sheet: more than this share on the sheet = the sheet")
+    ap.add_argument("--in-frame", action="store_true", help="--yoloe: only masks mostly inside the white tape frame "
+                    "(grasp/config/sheet_frame.json): things outside it are already off the station")
     a = ap.parse_args(argv)
     if a.list_targets:
         print("\n".join(objects.names()))

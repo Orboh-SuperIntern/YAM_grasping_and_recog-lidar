@@ -205,10 +205,16 @@ def main(argv=None) -> int:
     ap.add_argument("--pull-max", type=float, default=0.40)
     ap.add_argument("--exclude-xy", default="", help="'x,y;x,y' base [m]: spots where a grasp already failed")
     ap.add_argument("--exclude-r", type=float, default=0.08)
+    ap.add_argument("--capture-to", default=None, help="only capture (camera + LiDAR unless --lidar off) into this new "
+                    "folder and stop (grasp/tools/station_clear.py: one picture for the objects and the sheet)")
     ap.add_argument("--nothing-under", action="store_true",
                     help="the operator checked that nothing is under the sheet: allow pinching tall folds high up "
                          "(off by default; leave it off when the sheet may lie over clutter)")
     a = ap.parse_args(argv)
+    if a.capture_to:
+        rc = capture_into(a.capture_to, a.lidar != "off", a.serial)
+        print(f"[sheet-ridge] captured into {a.capture_to} (rc {rc})", flush=True)
+        return rc
     import cv2
 
     from grasp import gripper as grip

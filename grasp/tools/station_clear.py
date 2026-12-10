@@ -1,0 +1,345 @@
+#!/usr/bin/env python3
+"""Clear the station: sort the wood / metal objects into their bins and move the tarp off, until nothing is left inside
+the white tape frame. **With --go the arm moves**: only with a person at the robot, e-stop in hand. Without --go: one
+round of checks (perception, grasp plan, place plan, run_grasp.py dry check), no motion.
+
+2026-12-10 Sun: every move changes the tarp (it deforms) and can move the things on it, so nothing is planned ahead:
+every round starts from a fresh picture and decides only the next move.
+
+  capture: stand camera (no hole filling) + LiDAR snapshot (grasp/tools/sheet_ridge.py --capture-to)
+  → sheet mask (grasp/sheet_seg.py)
+  → objects on the station? grasp/tools/snap.py --yoloe --in-frame --not-sheet: YOLOE masks mostly on the sheet are
+    the tarp, not objects; masks outside the tape frame and at a bin are already off the station
+  → nothing (no object, sheet pixels in the frame < --min-inside-px), --confirm pictures in a row → done
+  → an object: OBJECTS FIRST (pulling the tarp would drag or tip what lies on it, and the ridge picker refuses folds
+    with something else in the jaws): grasp/plan.py (GraspGenX) → grasp/tools/plan_place.py --by-material (bins:
+    GRASP_BINS) → grasp/run_grasp.py. The tarp is never pulled while an object is seen on the station.
+  → else the tarp: grasp/tools/sheet_ridge.py (camera + LiDAR; --nothing-under only when the operator says so) →
+    grasp/plan.py (the ridge grasps, no GraspGenX) → grasp/tools/plan_place.py --at=<--sheet-to> → run_grasp.py
+  → the next picture judges a tarp pull (the sheet around the grasp did not change and no less sheet is in the frame =
+    missed, as grasp/tools/sheet_loop.py); an object grasp is judged by run_grasp.py (exit 4 = closed on nothing)
+
+Stops (exit code): 0 the station is clear (or the dry round was fine); 1 --max-fails failures in a row or
+--max-attempts moves used; 2 a person is needed (no fold to pinch: Sun's decision 12-10, stop and report, a person
+reshapes the tarp; the sheet out of reach; the LiDAR failed with --lidar on); 3 arm error or the STOP file.
+
+    PYTHONPATH=. $PY grasp/tools/station_clear.py                         # dry: one round, no motion
+    PYTHONPATH=. $PY grasp/tools/station_clear.py --go                    # MOVES the arm
+    PYTHONPATH=. $PY grasp/tools/station_clear.py --go --nothing-under    # the tarp has nothing under it
+Needs: the GraspGenX server for objects (README), the LiDAR snapshot server (grasp/tools/lidar_server.sh) unless
+--lidar off, GRASP_SHEET_SEG. Stop: Ctrl-C, or touch ~/grasp_runs/STOP (run_grasp.py also stops the current move).
+"""
+from __future__ import annotations
+
+import argparse
+import csv
+import json
+import os
+import sys
+import time
+
+import numpy as np
+
+REPO = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
+sys.path.insert(0, REPO)
+
+from grasp.tools.sheet_loop import RetryState, load_site_env, local_iou, run  # noqa: E402
+
+RUNS = os.path.join(REPO, "grasp", "runs")
+STOP_FILE = os.path.expanduser("~/grasp_runs/STOP")
+DONE, GAVE_UP, NEED_PERSON, ARM_ERROR = 0, 1, 2, 3
+RIDGE_NO_SHEET, RIDGE_NOT_IN_REACH, RIDGE_NO_FOLD, RIDGE_LIDAR_FAILED = 1, 2, 3, 4  # grasp/tools/sheet_ridge.py
+GRASP_MISSED = 4                                                                   # grasp/run_grasp.py
+# objects: as run_pipeline.sh (GraspGenX, the other objects as obstacles); the tarp: the ridge grasps (sheet_ridge.py)
+# objects on a heaped tarp stand higher than on the table (--hmax); --band none: an object out of reach still blocks
+# the tarp (a person is called) instead of being overlooked; --exclude-r: objects this close to a bin are sorted
+OBJ_SNAP_ARGS = "--isolation-gap 0.05 --hmax 0.30 --band none --self-r 0.03 --self-drop 0.04 --exclude-r 0.10"
+OBJ_PLAN_ARGS = ("--obstacle-objects --max-tilt 45 --rounds 1 --per-call 600 --min-score 0.5 --max-try 200 "
+                 "--floor-clear 0.006 --raise-to-clear 0.03 --jaw-clear 0.008")
+OBJ_PLACE_ARGS = "--yaw-auto --carry-h 0.08"
+SHEET_PLAN_ARGS = "--center-tol 0.05 --jaw-clear 0.008 --min-score 0.5 --max-tilt 45 --floor-clear 0.006"
+SHEET_PLACE_ARGS = "--carry-h 0.08"
+
+
+def parse_bins(s: str) -> dict[str, tuple[float, float]]:
+    """GRASP_BINS "metal:x,y;wood:x,y" → {"metal": (x, y), ...}."""
+    out = {}
+    for part in (s or "").split(";"):
+        if ":" in part:
+            k, v = part.split(":", 1)
+            x, y = (float(t) for t in v.split(","))
+            out[k.strip()] = (x, y)
+    return out
+
+
+def sheet_target(spec: str, bins: dict) -> tuple[float, float] | None:
+    """--sheet-to: "left" / "right" = pull out of the frame on that side (sheet_ridge.py's own drop point) → None;
+    a bin name or "x,y" (base frame) = that fixed spot."""
+    if spec in ("left", "right"):
+        return None
+    if spec in bins:
+        return bins[spec]
+    try:
+        x, y = (float(t) for t in spec.split(","))
+    except ValueError:
+        raise ValueError(f"--sheet-to {spec!r}: left, right, a bin name ({', '.join(bins) or 'none set'}) or x,y")
+    return x, y
+
+
+def place_at(target: tuple[float, float] | None, pick: dict) -> tuple[float, float]:
+    """plan_place.py --at moves the grasped patch's centre there; sheet_ridge.py writes both its drop for the patch
+    centre (drop_xy_base) and for the grasp point (drop_grasp_xy_base). A fixed target is for the grasp point."""
+    if target is None:
+        return tuple(pick["drop_xy_base"])
+    off = np.subtract(pick["drop_xy_base"], pick.get("drop_grasp_xy_base", pick["drop_xy_base"]))
+    return float(target[0] + off[0]), float(target[1] + off[1])
+
+
+def next_action(n_objects: int, sheet_px: int, min_inside_px: int) -> str:
+    """"object" (objects first), "sheet" or "clear"."""
+    if n_objects > 0:
+        return "object"
+    return "sheet" if sheet_px >= min_inside_px else "clear"
+
+
+def xy_list(pts) -> str:
+    return ";".join(f"{x:.3f},{y:.3f}" for x, y in pts)
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("--go", action="store_true", help="MOVE the arm")
+    ap.add_argument("--site", default="yam-lab")
+    ap.add_argument("--seg-model", default=None, help="sheet segmenter (GRASP_SHEET_SEG)")
+    ap.add_argument("--lidar", choices=["auto", "on", "off"], default="auto")
+    ap.add_argument("--nothing-under", action="store_true",
+                    help="the operator checked that nothing is under the tarp (sheet_ridge.py --nothing-under)")
+    ap.add_argument("--sheet-to", default="left",
+                    help="where the tarp goes: left / right (out of the frame on that side, default left = the "
+                         "metal bin's side), a bin name from GRASP_BINS, or x,y (base frame)")
+    ap.add_argument("--pull", default=None, choices=["left", "right", "up", "down"],
+                    help="side the ridge picker pulls towards (default: --sheet-to's side, else left)")
+    ap.add_argument("--min-inside-px", type=int, default=500, help="fewer sheet pixels in the frame = no sheet")
+    ap.add_argument("--confirm", type=int, default=2, help="'clear' this many pictures in a row to finish")
+    ap.add_argument("--max-attempts", type=int, default=20, help="arm moves at most")
+    ap.add_argument("--max-fails", type=int, default=3, help="stop after this many failures in a row")
+    ap.add_argument("--same-iou", type=float, default=0.90, help="tarp pull missed: sheet around the grasp this similar")
+    ap.add_argument("--judge-r", type=int, default=60, help="half size of the window around the grasp point [px]")
+    ap.add_argument("--plan-tries", type=int, default=4, help="GraspGenX calls per object (samples differ)")
+    ap.add_argument("--ridge-tries", type=int, default=4, help="tarp folds tried per picture when the arm can't reach one")
+    ap.add_argument("--run-args", default="", help="extra run_grasp.py arguments")
+    a = ap.parse_args(argv)
+
+    env = load_site_env(a.site)
+    a.seg_model = a.seg_model or env.get("GRASP_SHEET_SEG")
+    if not a.seg_model:
+        ap.error("--seg-model (or GRASP_SHEET_SEG) is needed")
+    if not os.path.isabs(a.seg_model):
+        a.seg_model = os.path.join(REPO, a.seg_model)
+    bins = parse_bins(env.get("GRASP_BINS", ""))
+    target = sheet_target(a.sheet_to, bins)
+    pull = a.pull or (a.sheet_to if a.sheet_to in ("left", "right") else "left")
+
+    import cv2
+
+    from grasp import sheet_frame
+    from grasp.sheet_seg import SheetSegmenter
+    from grasp.tools.sheet_snap import clear_border
+
+    py, rest = sys.executable, env.get("GRASP_REST", "0,0,0,0,0,0")
+    seg = SheetSegmenter(a.seg_model)
+    sheet_frame.load()
+    st = RetryState(max_fails=a.max_fails, max_attempts=a.max_attempts)
+    os.makedirs(os.path.dirname(STOP_FILE), exist_ok=True)
+    if os.path.exists(STOP_FILE):
+        os.remove(STOP_FILE)
+    os.makedirs(RUNS, exist_ok=True)
+    csv_path = os.path.join(RUNS, f"station_clear_{time.strftime('%Y%m%d_%H%M%S')}.csv")
+    rows: list[dict] = []
+    sheet_fails: list = []          # tarp spots that did not move the sheet: the ridge picker skips them
+
+    def record(**kw):
+        rows.append(kw)
+        keys = ["round", "cap", "objects", "sheet_px", "action", "what", "grasp_xy", "to_xy", "judged_last", "result",
+                "seconds"]
+        with open(csv_path, "w", newline="") as f:
+            w = csv.DictWriter(f, keys, extrasaction="ignore")
+            w.writeheader()
+            w.writerows(rows)
+
+    rnd, streak, t_all = 0, 0, time.time()
+    last = None   # the last tarp pull: {"mask", "uv", "xy", "inside"}
+    print(f"[station] {'GO: the arm moves' if a.go else 'dry run: one round, no motion'}; tarp → {a.sheet_to}"
+          f"{' (nothing under it)' if a.nothing_under else ''}; objects → bins {bins}; log {csv_path}", flush=True)
+
+    def finish(code: int, why: str) -> int:
+        print(f"[station] {'DONE' if code == DONE else 'STOP'}: {why} ({rnd} rounds, {st.attempts} moves, "
+              f"{time.time() - t_all:.0f} s). Log {csv_path}", flush=True)
+        return code
+
+    while True:
+        if not a.go and rnd >= 1:
+            return finish(GAVE_UP, "dry run: the round failed (see above)")
+        rnd += 1
+        t0 = time.time()
+        if os.path.exists(STOP_FILE):
+            return finish(ARM_ERROR, "STOP file")
+        if last is None and st.gave_up():
+            return finish(GAVE_UP, st.gave_up())
+        cap = os.path.join(RUNS, f"cap_station_{time.strftime('%Y%m%d_%H%M%S')}")
+        rc, _ = run([py, "grasp/tools/sheet_ridge.py", "--capture-to", cap, "--lidar", a.lidar], env, show=False)
+        if rc != 0:
+            return finish(ARM_ERROR, f"capture failed (rc {rc})")
+        log = os.path.join(cap, "station.log")
+        color = cv2.imread(os.path.join(cap, "color.png"))
+        mask = clear_border(seg.mask(color), 15)
+        cv2.imwrite(os.path.join(cap, "sheet_mask.png"), (mask * 255).astype(np.uint8))
+        n_in = sheet_frame.sheet_inside(mask)
+
+        # 1. objects on the station (not the tarp, not what is already at a bin)
+        exclude = xy_list(bins.values())
+        snap = [py, "grasp/tools/snap.py", "--cap", cap, "--no-view", "--yoloe", "--in-frame",
+                "--not-sheet", os.path.join(cap, "sheet_mask.png"), f"--self-q={rest}",
+                *OBJ_SNAP_ARGS.split(), f"--exclude-xy={exclude}"]
+        run(snap, env, log, show=False)
+        obj = None
+        if os.path.exists(os.path.join(cap, "object.npy")):
+            obj = json.load(open(os.path.join(cap, "pick.json")))["chosen"]
+        n_obj = 0 if obj is None else 1 + sum(1 for f in os.listdir(cap) if f.startswith("object_alt_"))
+
+        # 2. judge the last tarp pull with this picture (as sheet_loop.py)
+        judged, liou = "", None
+        if last is not None:
+            liou = local_iou(last["mask"], mask, last["uv"], a.judge_r)
+            if liou >= a.same_iou and last["inside"] - n_in < 0.10 * max(last["inside"], 1):
+                judged = "missed"
+                sheet_fails.append(tuple(last["xy"]))
+                st.failed(last["xy"], f"the tarp did not move around the last grasp (local IoU {liou:.2f}, "
+                                      f"in the frame {last['inside']} → {n_in} px)")
+            else:
+                judged = "moved"
+                st.progress()
+                print(f"[station] the last pull moved the tarp (local IoU {liou:.2f}, in the frame {last['inside']} → "
+                      f"{n_in} px)", flush=True)
+            last = None
+
+        action = next_action(n_obj, n_in, a.min_inside_px)
+        what = f"{obj['material']} ({obj['mat_conf']:.2f})" if obj else ("tarp" if action == "sheet" else "")
+        print(f"=== [station] round {rnd}: objects {n_obj}, tarp px in the frame {n_in} → {action} {what}", flush=True)
+        base = dict(round=rnd, cap=cap, objects=n_obj, sheet_px=n_in, action=action, what=what, judged_last=judged)
+        if action == "clear":
+            streak += 1
+            record(**base, result=f"clear {streak}/{a.confirm}", seconds=round(time.time() - t0, 1))
+            if streak >= a.confirm or not a.go:
+                return finish(DONE, "the station is clear" if streak >= a.confirm else "dry run: the station looks clear")
+            continue
+        streak = 0
+        if st.gave_up():
+            record(**base, result="gave up", seconds=round(time.time() - t0, 1))
+            return finish(GAVE_UP, st.gave_up())
+
+        def fail(xy, res):
+            st.failed(xy, res)
+            record(**base, grasp_xy=xy, result=res, seconds=round(time.time() - t0, 1))
+
+        plan_p = os.path.join(cap, "plan.json")
+        if action == "object":
+            # 3a. an object → its material's bin (as run_pipeline.sh)
+            gxy = [round(float(v), 3) for v in obj["centroid"][:2]]
+            for i in range(a.plan_tries):
+                run([py, "grasp/plan.py", cap, f"--q={rest}", "--reinfer", "--no-render", *OBJ_PLAN_ARGS.split()],
+                    env, log, show=False)
+                if os.path.exists(plan_p):
+                    break
+                print(f"[station] object plan try {i + 1}: nothing", flush=True)
+            if not os.path.exists(plan_p):
+                fail(gxy, f"no grasp plan for the {what} object")
+                continue
+            place = [py, "grasp/tools/plan_place.py", cap, "--by-material", *OBJ_PLACE_ARGS.split()]
+            empty_below = []
+        else:
+            # 3b. the tarp: a fold's ridge (camera + LiDAR) → pulled to --sheet-to. A fold the arm can't reach (IK)
+            # → the next fold in the same picture (nothing moved), up to --ridge-tries
+            unreachable: list = []
+            src = 0
+            for k in range(a.ridge_tries):
+                ridge = [py, "grasp/tools/sheet_ridge.py", "--model", a.seg_model, "--cap", cap, "--lidar", a.lidar,
+                         "--pull", pull, f"--exclude-xy={xy_list(sheet_fails + unreachable)}"]
+                if a.nothing_under:
+                    ridge.append("--nothing-under")
+                src, _ = run(ridge, env, log)
+                if src != 0:
+                    break
+                pick = json.load(open(os.path.join(cap, "pick.json")))["chosen"]
+                run([py, "grasp/plan.py", cap, f"--q={rest}", "--no-render", *SHEET_PLAN_ARGS.split()], env, log,
+                    show=False)
+                if os.path.exists(plan_p):
+                    break
+                unreachable.append(tuple(pick["grasp_xyz_base"][:2]))
+                print(f"[station] fold {k + 1} at {unreachable[-1]}: no grasp the arm can reach → the next fold",
+                      flush=True)
+            if src == RIDGE_NO_FOLD and unreachable:
+                fail(unreachable[0], f"no fold the arm can reach ({len(unreachable)} tried)")
+                continue
+            if src != 0:
+                msg = {RIDGE_NO_FOLD: "no fold to pinch: a person reshapes the tarp (Sun 12-10: stop and report)",
+                       RIDGE_NOT_IN_REACH: "the tarp is out of the arm's reach",
+                       RIDGE_NO_SHEET: "the ridge picker sees no tarp, but the frame check does",
+                       RIDGE_LIDAR_FAILED: "--lidar on, but the LiDAR cannot be used"}.get(src, f"sheet_ridge rc {src}")
+                record(**base, result=msg, seconds=round(time.time() - t0, 1))
+                return finish(NEED_PERSON, f"{msg} (see {cap}/ridge.png)")
+            if not os.path.exists(plan_p):
+                fail(unreachable[0], f"no fold the arm can reach ({len(unreachable)} tried)")
+                continue
+            gxy = [round(float(v), 3) for v in json.load(open(plan_p)).get("tcp_base", pick["grasp_xyz_base"])[:2]]
+            at = place_at(target, pick)
+            place = [py, "grasp/tools/plan_place.py", cap, f"--at={at[0]:.4f},{at[1]:.4f}", *SHEET_PLACE_ARGS.split()]
+            empty_below = ["--empty-below", "0"]   # thin film: the gripper closes almost fully while holding it
+
+        # 4. place: the bin / target, or a shorter move towards it if out of reach
+        placed = False
+        for s in (1.0, 0.75, 0.5):
+            run(place + ["--scale", str(s)], env, log, show=False)
+            if "q_place_deg" in json.load(open(plan_p)):
+                placed = True
+                if s < 1.0:
+                    print(f"[station] move shortened to {s:.0%} (the full one was out of reach)", flush=True)
+                break
+        if not placed:
+            fail(gxy, "no place pose")
+            continue
+        to_xy = json.load(open(plan_p)).get("place_target_xy")
+
+        # 5. check every segment before anything moves (the arm is at rest)
+        rc, out = run([py, "grasp/run_grasp.py", cap, f"--start={rest}", *a.run_args.split()], env, log, show=False)
+        if rc != 0:
+            fail(gxy, "dry check blocked: " + next((ln for ln in out.splitlines() if "Blocked" in ln), f"rc {rc}"))
+            continue
+        if not a.go:
+            record(**base, grasp_xy=gxy, to_xy=to_xy, result="dry ok", seconds=round(time.time() - t0, 1))
+            print(f"[station] dry run ok: {action} {what} at {gxy} → {to_xy}. Add --go to move the arm.", flush=True)
+            return finish(DONE, "dry run")
+
+        # 6. move
+        if os.path.exists(STOP_FILE):
+            return finish(ARM_ERROR, "STOP file")
+        st.attempts += 1
+        print(f"=== [station] move {st.attempts}/{a.max_attempts}: {action} {what} at {gxy} → {to_xy} (ARM MOVES)",
+              flush=True)
+        rc, _ = run([py, "-u", "grasp/run_grasp.py", cap, "--go", *empty_below, *a.run_args.split()], env, log)
+        if rc == ARM_ERROR:
+            record(**base, grasp_xy=gxy, to_xy=to_xy, result="arm error", seconds=round(time.time() - t0, 1))
+            return finish(ARM_ERROR, f"run_grasp.py stopped with an arm error: see {log}")
+        if action == "object":
+            if rc == GRASP_MISSED:
+                fail(gxy, f"the gripper closed on nothing ({what})")
+                continue
+            st.progress()
+            record(**base, grasp_xy=gxy, to_xy=to_xy, result="placed", seconds=round(time.time() - t0, 1))
+        else:
+            last = {"mask": mask, "uv": pick["grasp_uv"], "xy": gxy, "inside": n_in}
+            record(**base, grasp_xy=gxy, to_xy=to_xy, result="pulled", seconds=round(time.time() - t0, 1))
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
