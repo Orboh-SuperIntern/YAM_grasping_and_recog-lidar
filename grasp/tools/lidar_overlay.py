@@ -165,6 +165,10 @@ def main(argv=None) -> int:
                                             min_valid=0.93, frames=a.frames))
         if rc:
             return rc
+        from grasp.lidar import LidarClient        # a second LiDAR snapshot after the camera frame: did the scene move?
+        snap2 = LidarClient().snapshot(seconds=a.seconds)
+        np.savez_compressed(os.path.join(out, "lidar_after.npz"), points=snap2.points, intensity=snap2.intensity,
+                            stamps=snap2.stamps)
     os.makedirs(out, exist_ok=True)
     d = out
     color, depth_m, K = load_capture(src)
@@ -184,9 +188,13 @@ def main(argv=None) -> int:
     L = lid["points"]
     keepL = np.linalg.norm(L, axis=1) > 0.25          # the LiDAR's own housing / fixture
     L, inten = L[keepL], lid["intensity"][keepL]
-    pl = lc.horizontal_plane(Cb, np.array([0, 0, 1.0]), np.random.default_rng(0), below=False)
+    # the table plane: only near the table height of the calibration and within 2 deg of level (12-10: with a tarp
+    # over most of the table, the biggest plane within 10 deg came out 7.4 deg tilted)
+    floor = float(calib_doc.get("table_z", os.environ.get("GRASP_FLOOR_Z", "0")))
+    near_t = np.abs(Cb[:, 2] - floor) < 0.03
+    pl = (lc.horizontal_plane(Cb[near_t], np.array([0, 0, 1.0]), np.random.default_rng(0), below=False, max_tilt_deg=2.0)
+          if near_t.sum() > 2000 else None)
     if pl is None:
-        floor = float(os.environ.get("GRASP_FLOOR_Z", "0"))
         n_t, d_t = np.array([0, 0, 1.0]), -floor
         print(f"[lidar-overlay] no table plane in the camera's points: heights from z = {floor}", flush=True)
     else:
@@ -238,6 +246,17 @@ def main(argv=None) -> int:
     lidS = lf.cell_stats(Lb[band(hl)], hl[band(hl)], lo, shape, a.cell, values=inten[band(hl)])
     f = lf.fuse(cam, lidS)
     s = lf.summary(cam, lidS, f, area)
+    after_p = os.path.join(src, "lidar_after.npz")
+    if os.path.exists(after_p):
+        La = np.load(after_p)["points"]
+        La = lc.apply(T_bl, La[np.linalg.norm(La, axis=1) > 0.25])
+        ha = La @ n_t + d_t
+        s["scene_motion"] = lf.scene_motion(lf.cell_median(Lb[band(hl)], hl[band(hl)], lo, shape, a.cell),
+                                            lf.cell_median(La[band(ha)], ha[band(ha)], lo, shape, a.cell), area)
+        if (s["scene_motion"]["moved_pct"] or 0) > 5:
+            print(f"[lidar-overlay] warning: the scene moved during the capture ({s['scene_motion']['moved_pct']}% of the "
+                  f"cells by > 1 cm, median {s['scene_motion']['median_mm']} mm): wait until it settles and capture again",
+                  flush=True)
     sheet_area = None
     if a.sheet:
         from scipy import ndimage

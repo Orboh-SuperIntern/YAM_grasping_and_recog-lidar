@@ -65,6 +65,22 @@ class FuseTest(unittest.TestCase):
         self.assertEqual(s["intensity_raised_median"], 50.0)
 
 
+class MedianMotionTest(unittest.TestCase):
+    def test_cell_median_ignores_one_high_point(self):
+        p = np.array([[0.005, 0.005, 0]] * 5 + [[0.015, 0.005, 0]] * 2)
+        h = np.array([0.0, 0.001, 0.002, 0.003, 0.05, 0.1, 0.1])
+        m = lf.cell_median(p, h, np.zeros(2), (1, 2), 0.01)
+        self.assertAlmostEqual(m[0, 0], 0.002)
+        self.assertTrue(np.isnan(m[0, 1]))                 # 2 points < min_n
+
+    def test_scene_motion(self):
+        a = np.zeros((2, 5))
+        b = a.copy()
+        b[0, :2] = 0.03                                    # 2 of 10 cells sank / rose by 3 cm
+        r = lf.scene_motion(a, b, np.ones((2, 5), bool))
+        self.assertEqual((r["cells"], r["moved_pct"], r["median_mm"]), (10, 20.0, 0.0))
+
+
 class DisplayTest(unittest.TestCase):
     def test_turn_puts_the_viewing_direction_up(self):
         for axis, k in (((1, 0, -1), 0), ((0, 1, -1), -1), ((-1, 0, -1), 2), ((0, -1, -1), 1)):

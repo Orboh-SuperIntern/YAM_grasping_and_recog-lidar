@@ -70,6 +70,32 @@ def cell_stats(p: np.ndarray, h: np.ndarray, lo: np.ndarray, shape: tuple[int, i
     return CellStats(r(n), r(top), r(bottom), r(value))
 
 
+def cell_median(p: np.ndarray, h: np.ndarray, lo: np.ndarray, shape: tuple[int, int], cell: float = CELL,
+                min_n: int = 3) -> np.ndarray:
+    """Median height per cell (NaN with fewer than min_n points): unlike the top, not pushed up by the LiDAR's ~1 cm
+    noise."""
+    idx, ok = cell_index(p[:, :2], lo, shape, cell)
+    h = h[ok]
+    out = np.full(shape[0] * shape[1], np.nan)
+    if len(idx):
+        o = np.lexsort((h, idx))
+        idx, h = idx[o], h[o]
+        uk, st, cnt = np.unique(idx, return_index=True, return_counts=True)
+        keep = cnt >= min_n
+        out[uk[keep]] = h[st + cnt // 2][keep]
+    return out.reshape(shape)
+
+
+def scene_motion(before: np.ndarray, after: np.ndarray, area: np.ndarray, moved: float = 0.01) -> dict:
+    """How much the scene changed between two per-cell median height grids of the same sensor (12-10: a freshly laid
+    tarp was still sinking by ~3 cm during a capture): cells compared, share changed by more than `moved`, median
+    change."""
+    both = area & np.isfinite(before) & np.isfinite(after)
+    d = np.abs(after - before)[both]
+    return {"cells": int(both.sum()), "moved_pct": round(100.0 * float(np.mean(d > moved)), 1) if len(d) else None,
+            "median_mm": round(1000.0 * float(np.median(d)), 1) if len(d) else None}
+
+
 def fuse(cam: CellStats, lid: CellStats, near: float = NEAR, under: float = UNDER) -> dict:
     """Merged top height (camera first, LiDAR in the camera's holes) and the disagreement flags (module docstring)."""
     has_c, has_l = cam.n > 0, lid.n > 0
