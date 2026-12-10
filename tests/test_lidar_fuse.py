@@ -172,12 +172,12 @@ def rot_x(deg):
 class OverlayToolTest(unittest.TestCase):
     """The whole tool on a made-up capture: table + one box, a hole in the camera's depth over the box."""
 
-    def test_runs_on_a_saved_capture_and_leaves_it_unchanged(self):
+    def make(self, tmp, T_true, T_calib):
+        """A capture folder (camera + LiDAR seen from T_true) and a calibration file saying T_calib."""
         import cv2
 
         from grasp import lidar_calib as lc
         from grasp import sheet_frame
-        from grasp.tools import lidar_overlay
 
         T_bc = np.array(read(os.path.join(REPO, "grasp", "config", "T_base_cam.json"))["T_base_cam"])
         K = np.array([[615.0, 0, 320], [0, 615.0, 240], [0, 0, 1]])
@@ -198,7 +198,7 @@ class OverlayToolTest(unittest.TestCase):
         depth[hole] = 0                                   # the camera misses half the box top
 
         # LiDAR: table + box top + box sides in base, then into a LiDAR frame looking down from (0.5, -0.65, 0.45)
-        g = np.arange(-0.6, 0.6, 0.01)
+        g = np.arange(-0.6, 0.6, 0.005)          # dense like a 1 s snapshot (10 scans): >= 3 points per 1 cm cell
         X, Y = np.meshgrid(bx + g, by + g)
         tab = np.stack([X.ravel(), Y.ravel(), np.zeros(X.size)], 1)
         tab = tab[~((tab[:, 0] > box[0]) & (tab[:, 0] < box[1]) & (tab[:, 1] > box[2]) & (tab[:, 1] < box[3]))]
@@ -209,22 +209,34 @@ class OverlayToolTest(unittest.TestCase):
         side = np.array([[box[0] + qq, box[2], z] for qq in q for z in hz])
         pts_b = np.vstack([tab, bt, side])
         inten = np.r_[np.full(len(tab), 10.0), np.full(len(bt) + len(side), 50.0)]
-        T_bl = lc.rt(rot_x(180.0), [0.5, -0.65, 0.45])
-        L = lc.apply(np.linalg.inv(T_bl), pts_b)
+        L = lc.apply(np.linalg.inv(T_true), pts_b)
+        src = os.path.join(tmp, "cap")
+        os.makedirs(src)
+        cv2.imwrite(os.path.join(src, "color.png"), np.full((480, 640, 3), 128, np.uint8))
+        np.save(os.path.join(src, "depth.npy"), depth)
+        dump({"K": K.tolist()}, os.path.join(src, "intrinsics.json"))
+        dump({"T_base_cam": T_bc.tolist(), "camera_frames": 1}, os.path.join(src, "meta.json"))
+        up = np.array([0, 0, 9.81])                       # the IMU's specific force at rest (base frame)
+        np.savez(os.path.join(src, "lidar.npz"), points=L.astype(np.float32), intensity=inten.astype(np.float32),
+                 gravity=T_true[:3, :3].T @ up)
+        calib = os.path.join(tmp, "calib.json")
+        dump({"T_base_lidar": T_calib.tolist()}, calib)
+        np.savez(os.path.join(tmp, "ref.npz"), points=lc.apply(np.linalg.inv(T_calib), pts_b).astype(np.float32),
+                 gravity=T_calib[:3, :3].T @ up)          # the scan saved with the calibration
+        return src, calib
 
+    def test_runs_on_a_saved_capture_and_leaves_it_unchanged(self):
+        from grasp import lidar_calib as lc
+        from grasp.tools import lidar_overlay
+
+        T_bl = lc.rt(rot_x(180.0), [0.5, -0.65, 0.45])
         with tempfile.TemporaryDirectory() as tmp:
-            src, out = os.path.join(tmp, "cap"), os.path.join(tmp, "view")
-            os.makedirs(src)
-            cv2.imwrite(os.path.join(src, "color.png"), np.full((480, 640, 3), 128, np.uint8))
-            np.save(os.path.join(src, "depth.npy"), depth)
-            dump({"K": K.tolist()}, os.path.join(src, "intrinsics.json"))
-            dump({"T_base_cam": T_bc.tolist(), "camera_frames": 1}, os.path.join(src, "meta.json"))
-            np.savez(os.path.join(src, "lidar.npz"), points=L.astype(np.float32), intensity=inten.astype(np.float32))
-            calib = os.path.join(tmp, "calib.json")
-            dump({"T_base_lidar": T_bl.tolist()}, calib)
+            src, calib = self.make(tmp, T_bl, T_bl)
+            out = os.path.join(tmp, "view")
             before = sorted(os.listdir(src))
 
-            rc = lidar_overlay.main(["--cap", src, "--out", out, "--calib", calib])
+            rc = lidar_overlay.main(["--cap", src, "--out", out, "--calib", calib, "--no-last-good", "--no-track",
+                                     "--ref", os.path.join(tmp, "ref.npz")])
 
             self.assertEqual(rc, 0)
             self.assertEqual(sorted(os.listdir(src)), before)
@@ -237,8 +249,35 @@ class OverlayToolTest(unittest.TestCase):
             self.assertGreater(s["intensity_raised_median"], s["intensity_table_median"])
             self.assertLess(s["table_tilt_deg"], 0.1)
             self.assertEqual(s["lidar_hollow_cells"], 0)            # a solid box is not hollow, not even at its edges
+            self.assertTrue(s["lidar_ok"])                   # not moved: the IMU and the camera confirm it
+            self.assertEqual(s["pose"]["source"], "calibration as is")
+            self.assertTrue(s["pose"]["check"]["ok"])
+            self.assertLess(abs(s["pose"]["check"]["offset_mm"]), 2.0)
             z = np.load(os.path.join(out, "fused.npz"))
             self.assertIn("hollow", z.files)
+            self.assertTrue(bool(z["lidar_ok"]))
+
+    def test_a_lidar_moved_without_a_way_to_correct_it_is_left_out(self):
+        """No room alignment, and the LiDAR tilted 2 deg since the calibration: the IMU refuses "as is", and the
+        merged view is the camera alone."""
+        from grasp import lidar_calib as lc
+        from grasp.tools import lidar_overlay
+
+        T_cal = lc.rt(rot_x(180.0), [0.5, -0.65, 0.45])
+        T_now = T_cal @ lc.rt(rot_x(2.0), [0, 0, 0])
+        with tempfile.TemporaryDirectory() as tmp:
+            src, calib = self.make(tmp, T_now, T_cal)
+            out = os.path.join(tmp, "view")
+            self.assertEqual(lidar_overlay.main(["--cap", src, "--out", out, "--calib", calib, "--no-last-good",
+                                                 "--no-track", "--ref", os.path.join(tmp, "ref.npz")]), 0)
+            s = read(os.path.join(out, "summary.json"))
+            self.assertFalse(s["lidar_ok"])
+            self.assertEqual(s["pose"]["status"], "refused")
+            self.assertIn("IMU tilted 2.00 deg", " ".join(s["pose"]["tried"]))
+            self.assertEqual(s["lidar_fills_of_holes_pct"], 0.0)     # camera only
+            z = np.load(os.path.join(out, "fused.npz"))
+            self.assertEqual(int(z["lidar_n"].sum()), 0)
+            self.assertFalse(bool(z["lidar_ok"]))
 
 
 if __name__ == "__main__":

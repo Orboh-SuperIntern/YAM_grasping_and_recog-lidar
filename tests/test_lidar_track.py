@@ -100,6 +100,32 @@ class TrackTest(unittest.TestCase):
         finally:
             lt.MIN_FITNESS = keep
 
+    def test_a_bigger_bump_is_recovered_from_the_imu_start(self):
+        """7 deg and 1 cm (Sun, 12-10: bumps up to about 10 deg are corrected automatically)."""
+        from grasp.lidar_track import track
+        rng = np.random.default_rng(3)
+        ref = scan(T_CAL, room(), rng)
+        T_now = T_CAL @ lc.rt(rot("x", 5.0) @ rot("y", -4.0) @ rot("z", 2.0), [0.008, -0.005, 0.004])
+        now = scan(T_now, np.vstack([room(), tarp()]), rng)
+        up = np.array([0, 0, 9.81])
+        r = track(ref, now, T_CAL, AREA, ref_gravity=T_CAL[:3, :3].T @ up, now_gravity=T_now[:3, :3].T @ up)
+        D = np.linalg.inv(T_now) @ r["T_base_lidar"]
+        self.assertLess(np.degrees(np.arccos(np.clip((np.trace(D[:3, :3]) - 1) / 2, -1, 1))), 0.05)
+        self.assertLess(np.linalg.norm(D[:3, 3]), 0.002)
+        self.assertLess(r["imu_err_deg"], 0.05)
+
+    def test_gravity_rotation(self):
+        from grasp.lidar_track import gravity_rotation
+        rng = np.random.default_rng(4)
+        for _ in range(5):
+            a, b = rng.normal(size=3), rng.normal(size=3)
+            R = gravity_rotation(b, a)
+            np.testing.assert_allclose(R @ (a / np.linalg.norm(a)), b / np.linalg.norm(b), atol=1e-9)
+            np.testing.assert_allclose(R @ R.T, np.eye(3), atol=1e-9)
+        np.testing.assert_allclose(gravity_rotation([0, 0, 9.8], [0, 0, 9.7]), np.eye(3), atol=1e-12)
+        self.assertIsNone(gravity_rotation(None, [0, 0, 1.0]))
+        self.assertIsNone(gravity_rotation([0, 0, 1.0], [np.nan] * 3))
+
     def test_imu_tilt_error(self):
         from grasp.lidar_track import imu_tilt_error
         g = np.array([0, 0, 9.8])

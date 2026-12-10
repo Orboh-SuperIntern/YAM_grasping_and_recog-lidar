@@ -11,7 +11,10 @@ capture is saved there too):
                 LiDAR height, merged height, where the two differ, LiDAR intensity, and the numbers
   fused.npz     the grids (grasp/lidar_fuse.py) and the transforms; summary.json the numbers
 The grids leave out LiDAR points within --lidar-min-dist of the LiDAR (it reads 1-2 cm high there); the overlay.png
-pictures show all points.
+pictures show all points. The LiDAR's pose for each capture comes from grasp/lidar_pose.py (room alignment with the
+calibration's scan or the last good one, checked by the IMU and the camera): when none passes, the LiDAR is left out
+of the grids ("LiDAR NOT USED" in the numbers, lidar_ok False) and it needs recalibrating. A new capture whose pose
+passed every check becomes the next last-good scan.
 
     set -a && . grasp/config/sites/yam-lab.env && set +a
     PYTHONPATH=. $PY grasp/tools/lidar_overlay.py               # new capture → grasp/runs/lidarview_YYYYmmdd_HHMMSS/
@@ -157,11 +160,15 @@ def main(argv=None) -> int:
     ap.add_argument("--sheet-model", default=os.environ.get("GRASP_SHEET_SEG", ""))
     ap.add_argument("--ref", default=None, help="LiDAR scan saved with the calibration (default: lidar.npz in the "
                     "calibration's capture folder)")
-    ap.add_argument("--no-track", action="store_true", help="use the calibration as it is (no drift correction)")
+    ap.add_argument("--no-track", action="store_true", help="no room alignment: the calibration (or the last good pose) "
+                    "as it is, if the IMU and the camera confirm it")
+    ap.add_argument("--no-last-good", action="store_true", help="do not use the last good scan (grasp/lidar_pose.py)")
     a = ap.parse_args(argv)
     import cv2
     from grasp import lidar_calib as lc
     from grasp import lidar_fuse as lf
+    from grasp import lidar_pose as lp
+    from grasp import lidar_view as lv
     from grasp import sheet_frame
     from grasp.capture import load_capture
     from grasp.tools.lidar_calib import T_BASE_CAM, T_BASE_LIDAR, cmd_capture, overlay
@@ -184,119 +191,49 @@ def main(argv=None) -> int:
     os.makedirs(out, exist_ok=True)
     d = out
     color, depth_m, K = load_capture(src)
-    lid = np.load(os.path.join(src, "lidar.npz"))
+    lz = np.load(os.path.join(src, "lidar.npz"))
+    lid = {k: lz[k] for k in lz.files}
     meta_p = os.path.join(src, "meta.json")
     meta = read_json(meta_p) if os.path.exists(meta_p) else {}
     T_bc = np.array(meta["T_base_cam"]) if "T_base_cam" in meta else np.array(read_json(T_BASE_CAM)["T_base_cam"])
     calib = a.calib or T_BASE_LIDAR
     calib_doc = read_json(calib)
-    T_bl = np.array(calib_doc["T_base_lidar"])
 
-    # both clouds in base; heights above the camera's table plane
-    v, u = np.nonzero(depth_m > 0)
-    z = depth_m[v, u]
-    Pc = np.stack([(u - K[0, 2]) * z / K[0, 0], (v - K[1, 2]) * z / K[1, 1], z], 1)
-    Cb = lc.apply(T_bc, Pc)
-    L = lid["points"]
-    keepL = np.linalg.norm(L, axis=1) > 0.25          # the LiDAR's own housing / fixture
-    L, inten = L[keepL], lid["intensity"][keepL]
-    # the table plane: only near the table height of the calibration and within 2 deg of level (12-10: with a tarp
-    # over most of the table, the biggest plane within 10 deg came out 7.4 deg tilted)
-    floor = float(calib_doc.get("table_z", os.environ.get("GRASP_FLOOR_Z", "0")))
-    near_t = np.abs(Cb[:, 2] - floor) < 0.03
-    pl = (lc.horizontal_plane(Cb[near_t], np.array([0, 0, 1.0]), np.random.default_rng(0), below=False, max_tilt_deg=2.0)
-          if near_t.sum() > 2000 else None)
-    if pl is None:
-        n_t, d_t = np.array([0, 0, 1.0]), -floor
-        print(f"[lidar-overlay] no table plane in the camera's points: heights from z = {floor}", flush=True)
-    else:
-        n_t, d_t = pl[0] / np.linalg.norm(pl[0]), pl[1] / np.linalg.norm(pl[0])
-    tilt = float(np.degrees(np.arccos(np.clip(n_t[2], -1, 1))))
-
-    # work area: the white tape frame on the table (else GRASP_BAND), minus the folded arm
-    if os.path.exists(sheet_frame.CONFIG):
-        poly = sheet_frame.polygon_on_table(K, T_bc, -d_t / max(n_t[2], 1e-6))
-    else:
-        x0, x1, y0, y1 = (float(s) for s in os.environ.get("GRASP_BAND", "-0.30,0.40,-0.50,-0.12").split(","))
-        poly = np.array([[x0, y0], [x1, y0], [x1, y1], [x0, y1]])
-    lo, shape = lf.grid_for(poly, a.cell)
-    area = np.zeros(shape, np.uint8)
-    cv2.fillPoly(area, [np.round((poly - lo) / a.cell).astype(np.int32)], 1)
-    xs = lo[0] + (np.arange(shape[1]) + 0.5) * a.cell
-    ys = lo[1] + (np.arange(shape[0]) + 0.5) * a.cell
-    area = (area > 0) & (np.hypot(xs[None, :], ys[:, None]) > a.arm_radius)
-
-    # the LiDAR's mount creeps (12-10: 3 deg within 15 min): carry the calibration along by aligning this scan with
-    # the one saved with the calibration, over the room outside the work area (grasp/lidar_track.py)
-    tracked = {"used": False}
+    # the LiDAR's box gets bumped (12-10: 3 deg within 15 min, 4 mm at 13:10): its pose for this capture comes from
+    # aligning the room with the calibration's scan (or the last good one), checked against the camera
+    # (grasp/lidar_pose.py); with no pose passing, the LiDAR is left out
     ref_p = a.ref or os.path.join(calib_doc.get("capture", ""), "lidar.npz")
-    if a.no_track:
-        tracked["why"] = "--no-track"
-    elif not os.path.isfile(ref_p):
-        tracked["why"] = f"no reference scan {ref_p}"
-        print(f"[lidar-overlay] warning: no reference scan for the calibration ({ref_p}): if the LiDAR has turned "
-              "since, the views are off", flush=True)
-    else:
-        from grasp.lidar_track import TrackError, track
-        try:
-            ref = np.load(ref_p)
-            g = lambda z: z["gravity"] if "gravity" in z.files else None  # noqa: E731
-            tr = track(ref["points"], L, T_bl, (poly.min(0) - 0.10, poly.max(0) + 0.10), -d_t / max(n_t[2], 1e-6),
-                       ref_gravity=g(ref), now_gravity=g(lid))
-            T_bl = tr["T_base_lidar"]
-            imu = tr["imu_err_deg"]
-            tracked = {"used": True, "reference": os.path.abspath(ref_p),
-                       **{k: round(tr[k], 4) for k in ("turn_deg", "shift_m", "fitness", "rmse_m")},
-                       "imu_err_deg": None if imu is None else round(imu, 3)}
-            print(f"[lidar-overlay] LiDAR turned {tr['turn_deg']:.2f} deg / moved {tr['shift_m'] * 1e3:.0f} mm since "
-                  f"the calibration's scan (fitness {tr['fitness']:.2f}, tilt vs IMU "
-                  f"{'n/a' if imu is None else f'{imu:.2f} deg'}); corrected", flush=True)
-        except TrackError as e:
-            tracked["why"] = str(e)
-            print(f"[lidar-overlay] warning: tracking failed ({e}); using the calibration as it is", flush=True)
-    T_cl = np.linalg.inv(T_bc) @ T_bl
-    Lb = lc.apply(T_bl, L)
-    hc, hl = Cb @ n_t + d_t, Lb @ n_t + d_t
-
-    band = lambda h: (h > -0.05) & (h < 0.6)  # noqa: E731
-    min_dist = lf.LIDAR_MIN_DIST if a.lidar_min_dist is None else a.lidar_min_dist
-    keep = band(hl) & lf.far_from_lidar(Lb, T_bl[:3, 3], min_dist)       # the grids' LiDAR points
-    Lg, hg = Lb[keep], hl[keep]
-    cam = lf.cell_stats(Cb[band(hc)], hc[band(hc)], lo, shape, a.cell)
-    lidS = lf.cell_stats(Lg, hg, lo, shape, a.cell, values=inten[keep])
-    f = lf.fuse(cam, lidS, lid_low_n=lf.low_count(Lg, hg, lo, shape, a.cell))
-    cam_med = lf.cell_median(Cb[band(hc)], hc[band(hc)], lo, shape, a.cell)
-    lid_med = lf.cell_median(Lg, hg, lo, shape, a.cell)
-    s = lf.summary(cam, lidS, f, area, cam_med=cam_med, lid_med=lid_med)
-    s["lidar_min_dist_m"] = min_dist
+    ref = None
+    if os.path.isfile(ref_p):
+        rz = np.load(ref_p)
+        ref = {"points": rz["points"], "gravity": rz["gravity"] if "gravity" in rz.files else None}
+    elif not a.no_track:
+        print(f"[lidar-overlay] warning: no reference scan for the calibration ({ref_p})", flush=True)
+    last_good = None if a.no_last_good else lp.load_last_good()
     after_p = os.path.join(src, "lidar_after.npz")
-    if os.path.exists(after_p):
-        La = np.load(after_p)["points"]
-        La = lc.apply(T_bl, La[np.linalg.norm(La, axis=1) > 0.25])
-        La = La[lf.far_from_lidar(La, T_bl[:3, 3], min_dist)]
-        ha = La @ n_t + d_t
-        s["scene_motion"] = lf.scene_motion(lf.cell_median(Lg, hg, lo, shape, a.cell),
-                                            lf.cell_median(La[band(ha)], ha[band(ha)], lo, shape, a.cell), area)
-        if (s["scene_motion"]["moved_pct"] or 0) > 5:
-            print(f"[lidar-overlay] warning: the scene moved during the capture ({s['scene_motion']['moved_pct']}% of the "
-                  f"cells by > 1 cm, median {s['scene_motion']['median_mm']} mm): wait until it settles and capture again",
-                  flush=True)
+    after = np.load(after_p)["points"] if os.path.exists(after_p) else None
+    view = lv.build(depth_m, K, T_bc, lid, calib_doc, ref, last_good, a.cell, a.arm_radius, a.lidar_min_dist,
+                    track_room=not a.no_track, lidar_after=after)
+    s, f, cam, lidS, area = view.s, view.f, view.cam, view.lid, view.area
+    print("[lidar-overlay] " + " / ".join(view.pose.lines()), flush=True)
+    if not a.cap and lp.save_last_good(view.pose, view.L, lid.get("gravity"), os.path.abspath(src)):
+        s["pose"]["saved_as_last_good"] = lp.LAST_GOOD
+    if ((s.get("scene_motion") or {}).get("moved_pct") or 0) > 5:
+        print(f"[lidar-overlay] warning: the scene moved during the capture ({s['scene_motion']['moved_pct']}% of the "
+              f"cells by > 1 cm, median {s['scene_motion']['median_mm']} mm): wait until it settles and capture again",
+              flush=True)
     sheet_area = None
     if a.sheet:
-        from scipy import ndimage
-
         from grasp.sheet_seg import SheetSegmenter
         mask = SheetSegmenter(resolve_model(a.sheet_model)).mask(color)
         cv2.imwrite(os.path.join(d, "sheet_mask.png"), (mask * 255).astype(np.uint8))
-        on = mask[v, u]
-        sg = np.zeros(shape, bool)
-        idx, ok = lf.cell_index(Cb[on, :2], lo, shape, a.cell)
-        sg.flat[idx] = True
-        sheet_area = area & ndimage.binary_fill_holes(ndimage.binary_closing(sg, iterations=3))
-        s["sheet"] = lf.summary(cam, lidS, f, sheet_area, cam_med=cam_med, lid_med=lid_med)
+        sheet_area = lv.sheet_cells(view, mask)
+        s["sheet"] = lf.summary(cam, lidS, f, sheet_area, cam_med=view.cam_med, lid_med=view.lid_med)
+    T_bl, L, min_dist, k = view.T_bl, view.L, view.min_dist, lf.display_turn(T_bc)
+    T_cl = np.linalg.inv(T_bc) @ T_bl
+    hl = view.heights(lc.apply(T_bl, L))
 
     # pictures
-    k = lf.display_turn(T_bc)
     left = height_overlay(color, depth_m, K, T_cl, L, hl, a.hmax)
     right = overlay(color, depth_m, K, T_cl, L)
     pts = sheet_frame.polygon().reshape(-1, 1, 2) if os.path.exists(sheet_frame.CONFIG) else None
@@ -323,11 +260,8 @@ def main(argv=None) -> int:
              f"LiDAR higher: {s['lidar_higher_cells']}, under: {s['lidar_under_cells']}, "
              f"hollow: {s['lidar_hollow_cells']} cells",
              f"intensity table {s['intensity_table_median']}, raised {s['intensity_raised_median']}",
-             (f"LiDAR drift corrected: {tracked['turn_deg']:.2f} deg, {1000 * tracked['shift_m']:.0f} mm (fit "
-              f"{tracked['fitness']:.0%}, IMU {'n/a' if tracked['imu_err_deg'] is None else tracked['imu_err_deg']})"
-              if tracked["used"]
-              else "LiDAR drift NOT corrected (" + tracked.get("why", "")[:40] + ")"),
-             f"table tilt vs base z {tilt:.2f} deg; cell {100 * a.cell:.0f} cm; LiDAR > {100 * min_dist:.0f} cm "
+             *view.pose.lines(),
+             f"table tilt vs base z {view.tilt_deg:.2f} deg; cell {100 * a.cell:.0f} cm; LiDAR > {100 * min_dist:.0f} cm "
              "from itself",
              "seen from above, the stand camera looks up"]
     if "sheet" in s:
@@ -339,18 +273,19 @@ def main(argv=None) -> int:
     panels.append(text_panel(lines, (th, pw), DIFF_COLOURS))
     cv2.imwrite(os.path.join(d, "topdown.png"), np.vstack([np.hstack(panels[:3]), np.hstack(panels[3:])]))
 
-    np.savez_compressed(os.path.join(d, "fused.npz"), lo=lo, cell=a.cell, area=area, camera_n=cam.n, camera_top=cam.top,
+    np.savez_compressed(os.path.join(d, "fused.npz"), lo=view.lo, cell=a.cell, area=area, camera_n=cam.n, camera_top=cam.top,
                         lidar_n=lidS.n, lidar_top=lidS.top, lidar_bottom=lidS.bottom, lidar_intensity=lidS.value,
                         fused=f["fused"], source=f["source"], higher=f["higher"], under=f["under"],
-                        hollow=f["hollow"], camera_bottom=cam.bottom, camera_median=cam_med, lidar_median=lid_med,
+                        hollow=f["hollow"], camera_bottom=cam.bottom, camera_median=view.cam_med,
+                        lidar_median=view.lid_med, flat=view.flat, lidar_ok=view.lidar_ok,
                         sheet_area=sheet_area if sheet_area is not None else np.zeros(0, bool),
-                        table_n=n_t, table_d=d_t, T_base_lidar=T_bl, T_base_cam=T_bc)
-    s.update({"capture": os.path.abspath(src), "calib": os.path.abspath(calib), "tracking": tracked,
+                        table_n=view.n_t, table_d=view.d_t, T_base_lidar=T_bl, T_base_cam=T_bc)
+    s.update({"capture": os.path.abspath(src), "calib": os.path.abspath(calib),
               "T_base_lidar_used": T_bl.round(6).tolist(), "frames": meta.get("camera_frames", a.frames),
-              "table_tilt_deg": round(tilt, 2), "created": time.strftime("%Y-%m-%d %H:%M:%S")})
+              "table_tilt_deg": round(view.tilt_deg, 2), "created": time.strftime("%Y-%m-%d %H:%M:%S")})
     with open(os.path.join(d, "summary.json"), "w") as fh:
         json.dump(s, fh, indent=1)
-    print("[lidar-overlay] " + "\n[lidar-overlay] ".join(lines[:7]), flush=True)
+    print("[lidar-overlay] " + "\n[lidar-overlay] ".join(lines[:9]), flush=True)
     print(f"[lidar-overlay] wrote {d}/overlay.png, topdown.png, fused.npz, summary.json", flush=True)
     return 0
 
