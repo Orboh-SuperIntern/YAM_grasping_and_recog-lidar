@@ -25,6 +25,9 @@ on: exit 4 when the LiDAR cannot be used; off: the camera alone (no LiDAR snapsh
 --nothing-under (off by default): the operator has checked that nothing is under the sheet, so a tall fold too wide
 near the table may be pinched high up even when the LiDAR can't see under it (grasp/sheet_ridge.py, MAX_RAISE; 12-10
 scene A: folds lifted by hand, 17-19 cm). Leave it off when the sheet may lie over clutter (12-07).
+--flat (touch grasps only: station_clear.py --touch --flat-pinch): when no fold passes, a spot where the tarp lies
+flat (grasp/sheet_flat.py) that the arm can touch straight down (grasp/touch_grasp.py), pick.json "picker": "flat"
+(no grasps_cam.npz candidates: grasp/plan.py can't use it, grasp/tools/touch_plan.py can).
 Exit codes: 0 = grasps written, 1 = no sheet seen, 2 = sheet not in reach, 3 = no fold to pinch, 4 = LiDAR failed.
 """
 from __future__ import annotations
@@ -181,6 +184,29 @@ def pictures(d: str, color, K, T_bc, view, H, good, bad, chosen, drop, cables=No
     cv2.imwrite(os.path.join(d, "ridge_snap.jpg"), vis)
 
 
+def first_touchable(spots: list, view, bad: list, max_try: int = 12):
+    """The first flat spot the arm can touch straight down (grasp/touch_grasp.plan_touch, jaw line across the pull
+    first, then the others) or None; the others tried go to `bad` with why."""
+    from grasp import arm as armcfg
+    from grasp import contact
+    from grasp import touch_grasp as tg
+    from ik.yam_ik import YamIK
+    cfg = contact.load_config()
+    t = contact.load_table()
+    n, d = t if t is not None else (view.n_t, view.d_t)
+    ik, q_rest, boxes = YamIK(), np.radians(armcfg.rest_deg()), armcfg.keepout_boxes()
+    for r in spots[:max_try]:
+        y = r.yaw_deg
+        p, _ = tg.plan_touch(ik, r.xy, (y, y + 180.0, y + 90.0, y + 270.0), n, d, cfg, h_pre=tg.pre_height(r.height, cfg),
+                             q_rest=q_rest, boxes=boxes)
+        if p is not None:
+            r.across = np.array([np.cos(np.radians(p["yaw"])), np.sin(np.radians(p["yaw"]))])
+            return r
+        r.veto = "flat: the arm can't touch straight down here"
+        bad.append(r)
+    return None
+
+
 def sr_table_z(view, xy) -> float:
     from grasp.sheet_ridge import table_z
     return table_z(view.n_t, view.d_t, xy)
@@ -210,6 +236,8 @@ def main(argv=None) -> int:
     ap.add_argument("--nothing-under", action="store_true",
                     help="the operator checked that nothing is under the sheet: allow pinching tall folds high up "
                          "(off by default; leave it off when the sheet may lie over clutter)")
+    ap.add_argument("--flat", action="store_true",
+                    help="touch grasps only: no fold → a spot where the tarp lies flat (grasp/sheet_flat.py)")
     a = ap.parse_args(argv)
     if a.capture_to:
         rc = capture_into(a.capture_to, a.lidar != "off", a.serial)
@@ -294,6 +322,18 @@ def main(argv=None) -> int:
             break
         r.veto = "no grasp clears the table, the keep-out boxes and the fold"
         bad.append(r)
+    flat = False
+    if chosen is None and a.flat:
+        from grasp.sheet_flat import flat_spots
+        spots = flat_spots(H, view.lo, view.cell, sheet, reach & view.area, pull, parse_xy_list(a.exclude_xy),
+                           a.exclude_r, foreign)
+        chosen = first_touchable(spots, view, bad)
+        if chosen is not None:
+            flat, G, S = True, np.zeros((0, 4, 4)), np.zeros(0)
+            print(f"[sheet-ridge] --flat: no fold passes → tarp lying flat at {np.round(chosen.xy, 3).tolist()} "
+                  f"({len(spots)} flat spots; {', '.join(chosen.notes[1:])})", flush=True)
+        else:
+            print(f"[sheet-ridge] --flat: {len(spots)} flat spots, none the arm can touch straight down", flush=True)
     drop = None
     if chosen is not None:
         Pc = (Cb - T_bc[:3, 3]) @ T_bc[:3, :3]                      # camera frame
@@ -322,7 +362,8 @@ def main(argv=None) -> int:
     uv = K @ q[:3]
     ridge = {k: (round(float(v), 4) if isinstance(v, float) else v) for k, v in vars(chosen).items()
              if k not in ("xy", "across", "notes")}
-    pick = {"chosen": {"name": "sheet", "material": "composite", "conf": 1.0, "isolated": False, "picker": "ridge",
+    pick = {"chosen": {"name": "sheet", "material": "composite", "conf": 1.0, "isolated": False,
+                       "picker": "flat" if flat else "ridge",
                        "grasp_xyz_base": [round(float(chosen.xy[0]), 4), round(float(chosen.xy[1]), 4), round(gz, 4)],
                        "fold_height_m": round(chosen.height, 4), "n_pts": int(len(obj)), "pull": a.pull,
                        "drop_xy_base": drop_at.round(4).tolist(), "drop_grasp_xy_base": drop.round(4).tolist(),

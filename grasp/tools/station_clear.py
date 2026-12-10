@@ -22,7 +22,8 @@ every round starts from a fresh picture and decides only the next move.
     place of grasp/plan.py, straight down at the fold until the table under the tarp pushes back, a light press, a
     slow close; the gripper's reading says at once whether tarp is held (exit 4 = pinched nothing: the same fold is
     tried again next round). Something solid under the tarp (touch "high") → that spot is skipped from then on; the
-    table not where it was touched, no table or the force cap → stop, a person checks (exit 2).
+    table not where it was touched, no table or the force cap → stop, a person checks (exit 2). --flat-pinch: when
+    no fold passes, pinch where the tarp lies flat (grasp/sheet_flat.py) instead of stopping for a person.
 
 Stops (exit code): 0 the station is clear (or the dry round was fine); 1 --max-fails failures in a row or
 --max-attempts moves used; 2 a person is needed (no fold to pinch: Sun's decision 12-10, stop and report, a person
@@ -32,6 +33,7 @@ reshapes the tarp; the sheet out of reach; the LiDAR failed with --lidar on); 3 
     PYTHONPATH=. $PY grasp/tools/station_clear.py --go                    # MOVES the arm
     PYTHONPATH=. $PY grasp/tools/station_clear.py --go --nothing-under    # the tarp has nothing under it
     PYTHONPATH=. $PY grasp/tools/station_clear.py --tarp-only --touch     # dry: the tarp by touch
+    PYTHONPATH=. $PY grasp/tools/station_clear.py --tarp-only --touch --flat-pinch   # ... and flat tarp if no fold
 Needs: the GraspGenX server for objects (README), the LiDAR snapshot server (grasp/tools/lidar_server.sh) unless
 --lidar off, GRASP_SHEET_SEG. Stop: Ctrl-C, or touch ~/grasp_runs/STOP (run_grasp.py also stops the current move).
 """
@@ -158,8 +160,13 @@ def main(argv=None) -> int:
     ap.add_argument("--touch", action="store_true",
                     help="the tarp by touch (grasp/touch_grasp.py): straight down at the fold, the table found by "
                          "touch, a light press, a slow close; the gripper says whether tarp is held")
+    ap.add_argument("--flat-pinch", action="store_true",
+                    help="with --touch: when no fold passes, pinch where the tarp lies flat (grasp/sheet_flat.py; "
+                         "12-10 S3: flat pinches by touch held 2 of 2)")
     ap.add_argument("--run-args", default="", help="extra run_grasp.py arguments")
     a = ap.parse_args(argv)
+    if a.flat_pinch and not a.touch:
+        ap.error("--flat-pinch needs --touch (without touch a flat pinch closes on air)")
 
     env = load_site_env(a.site)
     a.seg_model = a.seg_model or env.get("GRASP_SHEET_SEG")
@@ -301,6 +308,8 @@ def main(argv=None) -> int:
                          "--pull", pull, f"--exclude-xy={xy_list(sheet_fails + unreachable)}"]
                 if a.nothing_under:
                     ridge.append("--nothing-under")
+                if a.flat_pinch:
+                    ridge.append("--flat")
                 src, _ = run(ridge, env, log)
                 if src != 0:
                     break

@@ -64,6 +64,63 @@ class StationOutcome(unittest.TestCase):
             self.assertIn("0.0041", why)
 
 
+class FlatSpots(unittest.TestCase):
+    """grasp/sheet_flat.py on a synthetic height grid: a 40 x 40 cm sheet lying flat (3 mm) on the table."""
+
+    def grids(self):
+        cell = 0.01
+        lo = np.array([-0.30, -0.60])
+        H = np.zeros((60, 60))
+        sheet = np.zeros((60, 60), bool)
+        sheet[10:50, 10:50] = True
+        H[sheet] = 0.003
+        return H, lo, cell, sheet, np.ones_like(sheet)
+
+    def xy_of(self, lo, cell, r, c):
+        return np.array([lo[0] + (c + 0.5) * cell, lo[1] + (r + 0.5) * cell])
+
+    def test_inside_the_sheet_trailing_side_first_jaws_across_the_pull(self):
+        from grasp import sheet_flat as sf
+        H, lo, cell, sheet, reach = self.grids()
+        spots = sf.flat_spots(H, lo, cell, sheet, reach, np.array([-1.0, 0.0]))   # pulled towards -x
+        self.assertTrue(spots)
+        x0, x1 = lo[0] + 0.10, lo[0] + 0.50                                     # the sheet's x extent
+        for r in spots:
+            self.assertGreaterEqual(r.xy[0] - x0, sf.FLAT_R - 1e-6)
+            self.assertGreaterEqual(x1 - r.xy[0], sf.FLAT_R - 1e-6)
+            self.assertIn("flat", r.notes)
+        self.assertGreater(spots[0].xy[0], lo[0] + 0.40)                        # the trailing side (+x)
+        self.assertAlmostEqual(spots[0].yaw_deg, 90.0)                          # jaws close across the pull
+        d = [np.linalg.norm(a.xy - b.xy) for i, a in enumerate(spots) for b in spots[i + 1:]]
+        self.assertGreaterEqual(min(d), sf.FLAT_SPACING - 1e-6)
+
+    def test_a_block_and_a_cable_keep_the_fingers_away(self):
+        from grasp import sheet_flat as sf
+        from grasp.sheet_ridge import LAND
+        H, lo, cell, sheet, reach = self.grids()
+        H[28:32, 40:44] = 0.06                      # a block under / on the tarp near the trailing side
+        foreign = np.zeros(H.shape)
+        foreign[20, 25] = 40                        # a cable crossing the sheet
+        spots = sf.flat_spots(H, lo, cell, sheet, reach, np.array([-1.0, 0.0]), foreign=foreign)
+        self.assertTrue(spots)
+        block = np.array([self.xy_of(lo, cell, r, c) for r in range(28, 32) for c in range(40, 44)])
+        cable = self.xy_of(lo, cell, 20, 25)
+        for r in spots:
+            self.assertGreater(float(np.min(np.linalg.norm(block - r.xy, axis=1))), LAND[1] - cell)
+            self.assertGreater(float(np.linalg.norm(cable - r.xy)), LAND[1] - cell)
+
+    def test_unknown_heights_and_excluded_spots_are_skipped(self):
+        from grasp import sheet_flat as sf
+        H, lo, cell, sheet, reach = self.grids()
+        H[10:50, 30:50] = np.nan                    # the camera saw nothing on the right half
+        spots = sf.flat_spots(H, lo, cell, sheet, reach, np.array([-1.0, 0.0]))
+        self.assertTrue(all(r.xy[0] < lo[0] + 0.30 + 0.03 for r in spots))
+        ex = np.array([s.xy for s in spots])
+        again = sf.flat_spots(H, lo, cell, sheet, reach, np.array([-1.0, 0.0]), exclude=ex, exclude_r=0.08)
+        for r in again:
+            self.assertGreaterEqual(float(np.min(np.linalg.norm(ex - r.xy, axis=1))), 0.08 - 1e-6)
+
+
 @unittest.skipUnless(HAVE_PIN, "needs pinocchio (ik/yam_ik.py)")
 class TouchPlan(unittest.TestCase):
     @classmethod

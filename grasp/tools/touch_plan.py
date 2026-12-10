@@ -80,7 +80,9 @@ def main(argv=None) -> int:
     q0 = np.radians(armcfg.parse_q(a.q) or armcfg.rest_deg())
     h_pre = tg.pre_height(crest, cfg)
     tilts = [float(t) for t in a.tilts.split(",") if t.strip()]
-    p, why = tg.plan_touch(ik, xy, (yaw, (yaw + 180.0) % 360.0), n, d, cfg, h_pre=h_pre, q_rest=q0,
+    # a fold: the jaws across it (both flips); tarp lying flat (sheet_ridge.py --flat): any jaw line will do
+    yaws = (yaw, yaw + 180.0) + ((yaw + 90.0, yaw + 270.0) if pick.get("picker") == "flat" and not a.at else ())
+    p, why = tg.plan_touch(ik, xy, tuple(y % 360.0 for y in yaws), n, d, cfg, h_pre=h_pre, q_rest=q0,
                            boxes=armcfg.keepout_boxes(), above=a.above, lift=a.lift, tilts=tilts,
                            arm_clear=a.arm_clear, floor_clear=a.floor_clear)
     print(f"[touch-plan] spot {np.round(xy, 3).tolist()}, jaw line {yaw:.0f} deg, crest "
