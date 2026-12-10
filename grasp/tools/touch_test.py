@@ -3,11 +3,10 @@
 every move; a person at the e-stop). Without --go it only plans and checks; --fake runs against a virtual table.
 
 Modes (one per check of the plan, S3):
-  free   descents in free air (fingertips 7 → 3 cm above the table): the lag noise at the descent speed and a
-         suggested touch threshold `lag_mm` (2 mm above both the largest free-air lag and the smallest lag_mm that
-         stays quiet on every descent, replayed).
-         Nothing may trigger. --save-config writes it with the arm's gains to grasp/config/contact.json
-         (needs >= 3 descents that ended without a stop).
+  free   descents in free air (fingertips 7 → 3 cm above the table): nothing may trigger. Reports the touch rule's
+         margin (the longest stall streak vs hold_ticks, replayed) and the lag noise. --save-config writes the arm's
+         gains to grasp/config/contact.json (needs >= 3 descents that ended without a stop and a margin of half
+         hold_ticks).
   touch  touches on bare table spots (camera plane, wide band ±25 mm, no press): the touch heights, and with
          --save-plane and >= 3 spots the touched table plane → grasp/config/table_touch.json.
   press  touch then press --press-mm on a kitchen scale (jaws closed; --surface-mm = the scale's height) and hold
@@ -30,7 +29,6 @@ from __future__ import annotations
 import argparse
 import csv
 import json
-import math
 import os
 import sys
 import time
@@ -144,7 +142,7 @@ def connect(a, ik, q_start):
 
 
 def free_mode_summary(a, cfg, rows, out, gains, s: dict) -> None:
-    """Free air: replay every descent to find the smallest quiet lag_mm, suggest it + 2 mm, --save-config writes it."""
+    """Free air: replay every descent for the touch rule's margin; --save-config writes the gains it holds for."""
     logs = []
     for r in rows:
         f = os.path.join(out, f"touch_{r['attempt']}.npz")
@@ -153,28 +151,26 @@ def free_mode_summary(a, cfg, rows, out, gains, s: dict) -> None:
                 logs.append({k: z[k] for k in ("h_cmd", "h_meas", "j4_deg")})
     lag_max = max([r["lag_max_mm"] for r in rows if "lag_max_mm" in r], default=0.0)
     false = sum(1 for r in rows if r["kind"] != "no_table")
-    quiet = contact.quiet_lag_mm(logs, cfg) if logs else None
-    s["false_stops"], s["quiet_lag_mm"], s["lag_max_mm"] = false, quiet, lag_max
-    if quiet is None:
-        print(f"[touch] free air: {len(logs)} descents, {false} false stops; no lag_mm up to 20 mm stays quiet: tell Sun")
-        return
-    sug = math.ceil((max(quiet, lag_max) + 2.0) * 2) / 2
-    s["suggested_lag_mm"] = sug
-    print(f"[touch] free air: {len(logs)} descents, {false} false stops with lag_mm {cfg.lag_mm}; largest lag "
-          f"{lag_max:.2f} mm, quiet from {quiet} mm → suggested lag_mm {sug}", flush=True)
+    streak = contact.max_stall_run(logs, cfg) if logs else 0
+    s["false_stops"], s["max_stall_run"], s["lag_max_mm"] = false, streak, lag_max
+    ok = false == 0 and streak <= cfg.hold_ticks // 2
+    print(f"[touch] free air: {len(logs)} descents, {false} false stops; longest stall streak {streak} of the "
+          f"{cfg.hold_ticks} ticks a touch needs ({'margin OK' if ok else 'margin TOO SMALL: tell Sun'}); largest lag "
+          f"{lag_max:.1f} mm (friction)", flush=True)
     if not a.save_config:
         return
     clean = sum(1 for r in rows if r["kind"] == "no_table")
     if a.fake or gains is None:
         print("[touch] contact.json NOT saved: needs the real arm (its gains)")
-    elif clean < 3:
-        print(f"[touch] contact.json NOT saved: only {clean} descents ended without a stop (need 3)")
+    elif clean < 3 or not ok:
+        print(f"[touch] contact.json NOT saved: {clean} descents without a stop (need 3), margin "
+              f"{'OK' if ok else 'too small'}")
     else:
-        cfg.lag_mm = sug
-        cfg.kp, cfg.kd = [float(v) for v in gains[0]], [float(v) for v in gains[1]]
-        cfg.measured = f"free air {os.path.basename(out)}: {len(logs)} descents, quiet from {quiet} mm"
-        contact.save_config(cfg)
-        print(f"[touch] wrote {contact.CONTACT_JSON}: lag_mm {cfg.lag_mm}, gains kp {cfg.kp}")
+        saved = contact.load_config()  # not cfg: this run widened the touch band
+        saved.kp, saved.kd = [float(v) for v in gains[0]], [float(v) for v in gains[1]]
+        saved.measured = f"free air {os.path.basename(out)}: {len(logs)} descents, longest stall streak {streak} ticks"
+        contact.save_config(saved)
+        print(f"[touch] wrote {contact.CONTACT_JSON}: gains kp {saved.kp}")
 
 
 def lag_stats(log: dict, cfg) -> dict:
@@ -216,7 +212,7 @@ def main(argv=None) -> int:
     ap.add_argument("--floor-clear", type=float, default=0.006)
     ap.add_argument("--save-plane", action="store_true", help="touch: fit and write grasp/config/table_touch.json")
     ap.add_argument("--save-config", action="store_true",
-                    help="free: write the suggested lag_mm and the arm's gains to grasp/config/contact.json")
+                    help="free: write the arm's gains to grasp/config/contact.json (with the default touch rule)")
     ap.add_argument("--transit-dps", type=float, default=float(os.environ.get("GRASP_TRANSIT_DPS", "45")))
     ap.add_argument("--near-dps", type=float, default=float(os.environ.get("GRASP_NEAR_DPS", "15")))
     ap.add_argument("--channel", default=None)
@@ -243,7 +239,7 @@ def main(argv=None) -> int:
         cfg.band_lo_mm, cfg.band_hi_mm = a.surface_mm - 10.0, a.surface_mm + 15.0
     h_start = (a.start_mm if a.start_mm is not None else
                (70.0 if a.mode == "free" else cfg.start_above_mm) + a.surface_mm) / 1000
-    h_end = 0.03 if a.mode == "free" else (-cfg.press_mm / 1000 if src == "touch" else -cfg.backstop_mm / 1000)
+    h_end = 0.03 if a.mode == "free" else -cfg.backstop_mm / 1000  # past the table: met at cruise speed
     jaws = a.jaws or ("closed" if a.mode in ("free", "press") else "open")
     print(f"[touch] {a.mode}: table plane from {src} (n={np.round(n, 4).tolist()}, d={d:+.4f}); descent "
           f"{h_start * 1000:.0f} → {h_end * 1000:.0f} mm at {cfg.speed * 1000:.0f} mm/s, jaws {jaws}; thresholds "

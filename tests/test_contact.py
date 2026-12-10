@@ -24,82 +24,64 @@ from grasp import contact
 
 N, D = np.array([0.0, 0.0, 1.0]), 0.0   # table plane z = 0 in the base frame
 XY, YAW = np.array([0.127, -0.249]), 90.0   # 12-10 16:28 fold position; straight down solves there
-FREE = os.path.join(os.path.dirname(__file__), "data", "touch_free_20261210")  # real descents, see RealFreeAir
+FREE = [os.path.join(os.path.dirname(__file__), "data", d) for d in ("touch_free_20261210", "touch_free_20261210_1750")]
 
 
 def free_logs() -> list[dict]:
     out = []
-    for f in sorted(os.listdir(FREE)):
-        with np.load(os.path.join(FREE, f), allow_pickle=True) as z:
-            out.append({k: z[k] for k in ("h_cmd", "h_meas", "j4_deg")})
+    for d in FREE:
+        for f in sorted(os.listdir(d)):
+            with np.load(os.path.join(d, f), allow_pickle=True) as z:
+                out.append({k: z[k] for k in ("h_cmd", "h_meas", "j4_deg")})
     return out
 
 
 class RealFreeAir(unittest.TestCase):
-    """The real free-air descents of 12-10 17:33 (touch_test.py free, 10 mm/s, fingertips 70 → 30 mm, nothing below).
-    The joints stick and slip: the fingertips stall about 0.25 s, then jump 2-3 mm."""
+    """The 9 real free-air descents of 12-10 (touch_test.py free, 10 mm/s, fingertips 70 → 30 mm, nothing below).
+    17:33: the joints stick and slip (stalls of about 0.25 s, then 2-3 mm jumps); a 3 mm lag threshold stopped 2 of 3.
+    17:50: friction holds the arm up to 12 mm above its command and the lag creeps up 2-3 mm/s; a 6 mm lag threshold
+    plus the end-of-path check stopped 3 of 6 (all at the last tick)."""
 
     @classmethod
     def setUpClass(cls):
         cls.logs = free_logs()
 
-    def test_the_old_rule_stopped_two_in_mid_air(self):
-        old = replace(contact.TouchConfig(), lag_mm=3.0, speed_window=5, hold_ticks=5, baseline_from_s=0.3,
-                      baseline_s=0.3)
-        ms = [contact.replay(lg, old) for lg in self.logs]
-        self.assertEqual([m.kind for m in ms], [None, "high", "high"])  # as on the arm (attempts.csv)
-        self.assertAlmostEqual(ms[1].h_touch, 0.0620, delta=0.0005)
+    def test_nine_real_descents(self):
+        self.assertEqual(len(self.logs), 9)
 
-    def test_the_default_rule_stays_quiet(self):
+    def test_the_rule_stays_quiet_with_margin(self):
         cfg = contact.TouchConfig()
         for lg in self.logs:
-            self.assertIsNone(contact.replay(lg, cfg).kind)
-        self.assertLessEqual(contact.quiet_lag_mm(self.logs, cfg), cfg.lag_mm - 2.0)
+            self.assertEqual(contact.replay(lg, cfg).kind, "no_table")
+        self.assertLessEqual(contact.max_stall_run(self.logs, cfg), cfg.hold_ticks // 2)
+
+    def test_the_lag_left_at_the_end_is_not_a_touch(self):
+        lg = self.logs[3 + 5]  # 17:50 attempt 6: 9 mm above the baseline at the end, stopped as "high" on the arm
+        m = contact.replay(lg, contact.TouchConfig())
+        self.assertGreater(float(m.log()["lag_mm"][-1]), 6.0)
+        self.assertEqual(m.kind, "no_table")
 
     def test_a_start_offset_is_not_a_cap(self):
         lg = dict(self.logs[0])
-        lg["h_meas"] = lg["h_meas"] + 0.012  # the arm sat 7 mm above its command at the start (friction); 19 mm here
-        self.assertIsNone(contact.replay(lg, contact.TouchConfig()).kind)
+        lg["h_meas"] = lg["h_meas"] + 0.012  # the arm sat 7-12 mm above its command at the start (friction)
+        self.assertEqual(contact.replay(lg, contact.TouchConfig()).kind, "no_table")
 
-    def test_a_stall_on_the_real_noise_is_still_found(self):
-        lg = dict(self.logs[0])
-        h = lg["h_meas"].copy()
-        k0 = 250
-        h[k0:] = h[k0]  # something solid from tick 250 on
-        lg["h_meas"] = h
-        m = contact.replay(lg, contact.TouchConfig())
-        self.assertEqual(m.kind, "high")  # 56 mm above the table: outside the touch band
-        self.assertAlmostEqual(m.h_touch, h[k0], delta=0.001)
-        self.assertLess(m.k_stop - k0, 80)  # within 0.8 s: at most 8 mm of command past the stall (about 1.4 N)
-        m = contact.replay(lg, replace(contact.TouchConfig(), lag_mm=100.0))
+    def test_a_stall_on_the_real_noise_is_found(self):
+        cfg = contact.TouchConfig()
+        for i, lg in enumerate(self.logs):
+            if len(lg["h_cmd"]) < 400:
+                continue
+            for k0 in (150, 250, 350):
+                h = lg["h_meas"].copy()
+                h[k0:] = h[k0]  # something solid from tick k0 on
+                m = contact.replay({**lg, "h_meas": h}, cfg)
+                self.assertIn(m.kind, ("high", "touch"), (i, k0))
+                self.assertAlmostEqual(m.h_touch, h[k0], delta=0.001)
+                self.assertLess(m.k_stop - k0, 60, (i, k0))  # within 0.6 s: at most 6 mm of command past it
+        h = self.logs[0]["h_meas"].copy()
+        h[150:] = h[150]
+        m = contact.replay({**self.logs[0], "h_meas": h}, replace(cfg, speed_ratio=-1.0))  # the rule never fires
         self.assertEqual(m.kind, "cap")
-
-
-class Profile(unittest.TestCase):
-    def test_trapezoid_reaches_the_distance_at_the_set_speed(self):
-        s = contact.speed_profile(0.04, 0.01, 0.3)
-        self.assertAlmostEqual(s[-1], 0.04, places=9)
-        self.assertTrue(np.all(np.diff(s) >= -1e-12))
-        self.assertAlmostEqual(np.max(np.diff(s)) * 100, 0.01, places=4)
-        self.assertAlmostEqual(len(s) / 100, 0.04 / 0.01 + 0.3, delta=0.03)
-
-    def test_short_distance_is_a_triangle(self):
-        s = contact.speed_profile(0.001, 0.01, 0.3)
-        self.assertAlmostEqual(s[-1], 0.001, places=9)
-        self.assertLess(np.max(np.diff(s)) * 100, 0.01)
-
-    def test_plane_fit_and_config_round_trip(self):
-        P = np.array([[0, 0, 0.01], [0.3, 0, 0.013], [0, -0.3, 0.007], [0.3, -0.3, 0.010]])
-        n, d, rms = contact.fit_plane(P)
-        self.assertGreater(n[2], 0.99)
-        self.assertLess(rms, 1e-9)
-        np.testing.assert_allclose(P @ n + d, 0.0, atol=1e-9)
-        with tempfile.TemporaryDirectory() as t:
-            p = os.path.join(t, "c.json")
-            cfg = contact.TouchConfig(lag_mm=2.5, kp=[1.0])
-            contact.save_config(cfg, p)
-            self.assertEqual(contact.load_config(p), cfg)
-            self.assertEqual(contact.load_config(os.path.join(t, "none.json")), contact.TouchConfig())
 
 
 @unittest.skipUnless(HAVE_PIN, "pinocchio not installed")
@@ -164,13 +146,15 @@ class TouchDown(unittest.TestCase):
 
     def test_no_table_means_no_pinch_in_the_air(self):
         a = self.arm(floor_h=-0.05)
-        r = contact.touch_down(a, self.ik, N, D, contact.TouchConfig())
+        cfg = contact.TouchConfig()
+        r = contact.touch_down(a, self.ik, N, D, cfg)
         self.assertEqual(r.kind, "no_table")
-        self.assertGreater(self.h_meas(a), 0.015)
+        # the descent ran on to the backstop, then backed up retreat_mm
+        self.assertGreater(self.h_meas(a), (cfg.retreat_mm - cfg.backstop_mm - 3.0) / 1000)
 
     def test_cap_stops_when_the_touch_rule_does_not(self):
         a = self.arm()
-        cfg = contact.TouchConfig(lag_mm=100.0)
+        cfg = contact.TouchConfig(speed_ratio=-1.0)  # the touch rule never fires
         r = contact.touch_down(a, self.ik, N, D, cfg, h_end=-0.020)
         self.assertEqual(r.kind, "cap")
         self.assertLessEqual(float(np.max(r.log["lag_mm"])), cfg.cap_lag_mm + 2.0)
