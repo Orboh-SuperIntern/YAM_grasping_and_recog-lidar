@@ -10,6 +10,8 @@ capture is saved there too):
   topdown.png   seen from above over the white tape frame (the stand camera looks up the picture): camera height,
                 LiDAR height, merged height, where the two differ, LiDAR intensity, and the numbers
   fused.npz     the grids (grasp/lidar_fuse.py) and the transforms; summary.json the numbers
+The grids leave out LiDAR points within --lidar-min-dist of the LiDAR (it reads 1-2 cm high there); the overlay.png
+pictures show all points.
 
     set -a && . grasp/config/sites/yam-lab.env && set +a
     PYTHONPATH=. $PY grasp/tools/lidar_overlay.py               # new capture → grasp/runs/lidarview_YYYYmmdd_HHMMSS/
@@ -35,7 +37,8 @@ BG = (40, 40, 40)    # no data
 # "where they differ" colours (BGR)
 DIFF_COLOURS = [("camera only", (130, 130, 130)), ("both agree (2 cm)", (0, 170, 0)),
                 ("LiDAR fills a camera hole", (170, 90, 0)), ("... and it is raised > 1 cm", (255, 255, 0)),
-                ("LiDAR top > 2 cm higher", (0, 0, 255)), ("LiDAR sees > 3 cm under the top", (0, 220, 255))]
+                ("LiDAR top > 2 cm higher", (0, 0, 255)), ("LiDAR sees > 3 cm under the top", (0, 220, 255)),
+                ("hollow: LiDAR sees the table under it", (255, 0, 255))]
 
 
 def heat(g: np.ndarray, lo: float, hi: float) -> np.ndarray:
@@ -60,7 +63,8 @@ def diff_picture(cam, lid, f: dict) -> np.ndarray:
     for m, c in (((cam.n > 0) & (lid.n == 0), col["camera only"]), (f["both"], col["both agree (2 cm)"]),
                  (f["source"] == lf.LIDAR_FILL, col["LiDAR fills a camera hole"]),
                  (raised_fill, col["... and it is raised > 1 cm"]),
-                 (f["under"], col["LiDAR sees > 3 cm under the top"]), (f["higher"], col["LiDAR top > 2 cm higher"])):
+                 (f["under"], col["LiDAR sees > 3 cm under the top"]), (f["higher"], col["LiDAR top > 2 cm higher"]),
+                 (f["hollow"], col["hollow: LiDAR sees the table under it"])):
         im[m] = c
     return im
 
@@ -80,6 +84,11 @@ def panel(im: np.ndarray, area: np.ndarray, k: int, title: str) -> np.ndarray:
     top = np.zeros((28, im.shape[1], 3), np.uint8)
     cv2.putText(top, title, (6, 20), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (255, 255, 255), 1, cv2.LINE_AA)
     return np.vstack([top, im])
+
+
+def text_height(lines: list[str], swatches=()) -> int:
+    """Picture rows text_panel needs."""
+    return 22 + 20 * len(swatches) + 6 + 19 * len(lines)
 
 
 def text_panel(lines: list[str], shape: tuple[int, int], swatches=()) -> np.ndarray:
@@ -141,6 +150,9 @@ def main(argv=None) -> int:
     ap.add_argument("--cell", type=float, default=0.01, help="grid cell [m]")
     ap.add_argument("--hmax", type=float, default=0.15, help="top of the height colour scale [m]")
     ap.add_argument("--arm-radius", type=float, default=0.22, help="leave out cells this close to the base (folded arm)")
+    ap.add_argument("--lidar-min-dist", type=float, default=None,
+                    help="leave LiDAR points this close to the LiDAR (horizontally) out of the grids [m] "
+                         "(default lidar_fuse.LIDAR_MIN_DIST; it reads 1-2 cm high there)")
     ap.add_argument("--sheet", action="store_true", help="also give the numbers on the sheet (runs GRASP_SHEET_SEG)")
     ap.add_argument("--sheet-model", default=os.environ.get("GRASP_SHEET_SEG", ""))
     ap.add_argument("--ref", default=None, help="LiDAR scan saved with the calibration (default: lidar.npz in the "
@@ -247,16 +259,23 @@ def main(argv=None) -> int:
     hc, hl = Cb @ n_t + d_t, Lb @ n_t + d_t
 
     band = lambda h: (h > -0.05) & (h < 0.6)  # noqa: E731
+    min_dist = lf.LIDAR_MIN_DIST if a.lidar_min_dist is None else a.lidar_min_dist
+    keep = band(hl) & lf.far_from_lidar(Lb, T_bl[:3, 3], min_dist)       # the grids' LiDAR points
+    Lg, hg = Lb[keep], hl[keep]
     cam = lf.cell_stats(Cb[band(hc)], hc[band(hc)], lo, shape, a.cell)
-    lidS = lf.cell_stats(Lb[band(hl)], hl[band(hl)], lo, shape, a.cell, values=inten[band(hl)])
-    f = lf.fuse(cam, lidS)
-    s = lf.summary(cam, lidS, f, area)
+    lidS = lf.cell_stats(Lg, hg, lo, shape, a.cell, values=inten[keep])
+    f = lf.fuse(cam, lidS, lid_low_n=lf.low_count(Lg, hg, lo, shape, a.cell))
+    cam_med = lf.cell_median(Cb[band(hc)], hc[band(hc)], lo, shape, a.cell)
+    lid_med = lf.cell_median(Lg, hg, lo, shape, a.cell)
+    s = lf.summary(cam, lidS, f, area, cam_med=cam_med, lid_med=lid_med)
+    s["lidar_min_dist_m"] = min_dist
     after_p = os.path.join(src, "lidar_after.npz")
     if os.path.exists(after_p):
         La = np.load(after_p)["points"]
         La = lc.apply(T_bl, La[np.linalg.norm(La, axis=1) > 0.25])
+        La = La[lf.far_from_lidar(La, T_bl[:3, 3], min_dist)]
         ha = La @ n_t + d_t
-        s["scene_motion"] = lf.scene_motion(lf.cell_median(Lb[band(hl)], hl[band(hl)], lo, shape, a.cell),
+        s["scene_motion"] = lf.scene_motion(lf.cell_median(Lg, hg, lo, shape, a.cell),
                                             lf.cell_median(La[band(ha)], ha[band(ha)], lo, shape, a.cell), area)
         if (s["scene_motion"]["moved_pct"] or 0) > 5:
             print(f"[lidar-overlay] warning: the scene moved during the capture ({s['scene_motion']['moved_pct']}% of the "
@@ -274,7 +293,7 @@ def main(argv=None) -> int:
         idx, ok = lf.cell_index(Cb[on, :2], lo, shape, a.cell)
         sg.flat[idx] = True
         sheet_area = area & ndimage.binary_fill_holes(ndimage.binary_closing(sg, iterations=3))
-        s["sheet"] = lf.summary(cam, lidS, f, sheet_area)
+        s["sheet"] = lf.summary(cam, lidS, f, sheet_area, cam_med=cam_med, lid_med=lid_med)
 
     # pictures
     k = lf.display_turn(T_bc)
@@ -300,24 +319,30 @@ def main(argv=None) -> int:
              f"camera holes {s['camera_holes_pct']}%; LiDAR fills {s['lidar_fills_of_holes_pct']}% of them",
              f"raised cells {s['raised_cells']}, of them {s['raised_filled_by_lidar_cells']} only from the LiDAR",
              f"where both see: |LiDAR-camera| median {s['agree_median_mm']} mm, 95% {s['agree_p95_mm']} mm",
-             f"LiDAR higher: {s['lidar_higher_cells']} cells, under: {s['lidar_under_cells']}",
+             f"  per-cell medians: {s.get('agree_cell_median_mm')} mm, 95% {s.get('agree_cell_p95_mm')} mm",
+             f"LiDAR higher: {s['lidar_higher_cells']}, under: {s['lidar_under_cells']}, "
+             f"hollow: {s['lidar_hollow_cells']} cells",
              f"intensity table {s['intensity_table_median']}, raised {s['intensity_raised_median']}",
              (f"LiDAR drift corrected: {tracked['turn_deg']:.2f} deg, {1000 * tracked['shift_m']:.0f} mm (fit "
               f"{tracked['fitness']:.0%}, IMU {'n/a' if tracked['imu_err_deg'] is None else tracked['imu_err_deg']})"
               if tracked["used"]
               else "LiDAR drift NOT corrected (" + tracked.get("why", "")[:40] + ")"),
-             f"table tilt vs base z {tilt:.2f} deg; cell {100 * a.cell:.0f} cm",
+             f"table tilt vs base z {tilt:.2f} deg; cell {100 * a.cell:.0f} cm; LiDAR > {100 * min_dist:.0f} cm "
+             "from itself",
              "seen from above, the stand camera looks up"]
     if "sheet" in s:
         lines.insert(6, f"sheet: {s['sheet']['area_cells']} cells, holes {s['sheet']['camera_holes_pct']}%, "
                         f"LiDAR fills {s['sheet']['lidar_fills_of_holes_pct']}% of them")
     ph, pw = panels[0].shape[:2]
-    panels.append(text_panel(lines, (ph, pw), DIFF_COLOURS))
+    th = max(ph, text_height(lines, DIFF_COLOURS))                    # the bottom row grows to fit the text
+    panels[3:] = [np.vstack([p, np.zeros((th - ph, pw, 3), np.uint8)]) for p in panels[3:]]
+    panels.append(text_panel(lines, (th, pw), DIFF_COLOURS))
     cv2.imwrite(os.path.join(d, "topdown.png"), np.vstack([np.hstack(panels[:3]), np.hstack(panels[3:])]))
 
     np.savez_compressed(os.path.join(d, "fused.npz"), lo=lo, cell=a.cell, area=area, camera_n=cam.n, camera_top=cam.top,
                         lidar_n=lidS.n, lidar_top=lidS.top, lidar_bottom=lidS.bottom, lidar_intensity=lidS.value,
                         fused=f["fused"], source=f["source"], higher=f["higher"], under=f["under"],
+                        hollow=f["hollow"], camera_bottom=cam.bottom, camera_median=cam_med, lidar_median=lid_med,
                         sheet_area=sheet_area if sheet_area is not None else np.zeros(0, bool),
                         table_n=n_t, table_d=d_t, T_base_lidar=T_bl, T_base_cam=T_bc)
     s.update({"capture": os.path.abspath(src), "calib": os.path.abspath(calib), "tracking": tracked,
@@ -325,7 +350,7 @@ def main(argv=None) -> int:
               "table_tilt_deg": round(tilt, 2), "created": time.strftime("%Y-%m-%d %H:%M:%S")})
     with open(os.path.join(d, "summary.json"), "w") as fh:
         json.dump(s, fh, indent=1)
-    print("[lidar-overlay] " + "\n[lidar-overlay] ".join(lines[:6]), flush=True)
+    print("[lidar-overlay] " + "\n[lidar-overlay] ".join(lines[:7]), flush=True)
     print(f"[lidar-overlay] wrote {d}/overlay.png, topdown.png, fused.npz, summary.json", flush=True)
     return 0
 

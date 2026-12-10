@@ -7,7 +7,13 @@ top and bottom, the point counts and the mean LiDAR intensity. fuse() keeps the 
 holes from the LiDAR, and flags where the two disagree:
   - "higher": the LiDAR's top is more than `near` above the camera's (something the camera got wrong or missed);
   - "under":  the LiDAR has a point more than `under` below the camera's top (it sees under or beside a surface:
-              a hollow fold, or simply an object's side; telling them apart is the ridge picker's job, step P3).
+              a hollow fold, or simply an object's side);
+  - "hollow": the camera sees only a raised surface in the cell, yet the LiDAR sees the table there: a layer over air
+              (12-10 scene 4a3: a tarp roof open toward the LiDAR read as a solid 14 cm mound by the camera). Only
+              cells at least `inset` cells inside the camera's raised region count, so the table beside an object's
+              edge does not.
+LiDAR points within LIDAR_MIN_DIST (horizontally) of the LiDAR are left out: there it reads 1-2 cm high even on the
+bare table (12-10: +10..12 mm at 0.2-0.3 m, about 0 from 0.3 m).
 Used by grasp/tools/lidar_overlay.py.
 """
 from __future__ import annotations
@@ -20,6 +26,12 @@ CELL = 0.01      # grid cell [m]; LiDAR points on the table are 1-2 cm apart
 NEAR = 0.02      # camera and LiDAR tops agree within this [m] (LiDAR noise is about 1 cm)
 UNDER = 0.03     # a LiDAR point this far below the camera's top counts as "under" [m]
 RAISED = 0.01    # cells this high above the table count as sheet / object, not table [m]
+LIDAR_MIN_DIST = 0.30     # LiDAR points closer than this to the LiDAR, horizontally, are left out [m]
+TABLE_BAND = 0.015        # a LiDAR point this close to the table counts as "on the table" [m]
+HOLLOW_TOP = 0.05         # "hollow": the camera's surface at least this high ...
+HOLLOW_CAM_BOTTOM = 0.03  # ... nothing of the camera's lower than this in the cell ...
+HOLLOW_MIN_N = 3          # ... and at least this many LiDAR points on the table there
+HOLLOW_INSET = 1          # cells inside the camera's raised region
 
 # fuse() source codes
 NONE, CAMERA, LIDAR_FILL = 0, 1, 2
@@ -70,6 +82,30 @@ def cell_stats(p: np.ndarray, h: np.ndarray, lo: np.ndarray, shape: tuple[int, i
     return CellStats(r(n), r(top), r(bottom), r(value))
 
 
+def far_from_lidar(p_base: np.ndarray, lidar_xyz: np.ndarray, min_dist: float = LIDAR_MIN_DIST) -> np.ndarray:
+    """Mask of base-frame points at least min_dist from the LiDAR horizontally (module docstring)."""
+    return np.hypot(p_base[:, 0] - lidar_xyz[0], p_base[:, 1] - lidar_xyz[1]) >= min_dist
+
+
+def low_count(p: np.ndarray, h: np.ndarray, lo: np.ndarray, shape: tuple[int, int], cell: float = CELL,
+              below: float = TABLE_BAND) -> np.ndarray:
+    """Per cell, how many of the points have a height under `below` (on the table)."""
+    m = h < below
+    idx, _ = cell_index(p[m, :2], lo, shape, cell)
+    return np.bincount(idx, minlength=shape[0] * shape[1]).reshape(shape)
+
+
+def hollow(cam: CellStats, lid_low_n: np.ndarray, min_top: float = HOLLOW_TOP,
+           min_cam_bottom: float = HOLLOW_CAM_BOTTOM, min_n: int = HOLLOW_MIN_N, inset: int = HOLLOW_INSET) -> np.ndarray:
+    """Cells where the camera sees only a raised surface but the LiDAR sees the table under it (module docstring)."""
+    from scipy import ndimage
+    with np.errstate(invalid="ignore"):
+        raised = (cam.n > 0) & (cam.top >= min_top) & (cam.bottom >= min_cam_bottom)
+    if inset > 0:
+        raised = ndimage.binary_erosion(raised, np.ones((3, 3), bool), iterations=inset)
+    return raised & (lid_low_n >= min_n)
+
+
 def cell_median(p: np.ndarray, h: np.ndarray, lo: np.ndarray, shape: tuple[int, int], cell: float = CELL,
                 min_n: int = 3) -> np.ndarray:
     """Median height per cell (NaN with fewer than min_n points): unlike the top, not pushed up by the LiDAR's ~1 cm
@@ -96,8 +132,10 @@ def scene_motion(before: np.ndarray, after: np.ndarray, area: np.ndarray, moved:
             "median_mm": round(1000.0 * float(np.median(d)), 1) if len(d) else None}
 
 
-def fuse(cam: CellStats, lid: CellStats, near: float = NEAR, under: float = UNDER) -> dict:
-    """Merged top height (camera first, LiDAR in the camera's holes) and the disagreement flags (module docstring)."""
+def fuse(cam: CellStats, lid: CellStats, near: float = NEAR, under: float = UNDER,
+         lid_low_n: np.ndarray | None = None) -> dict:
+    """Merged top height (camera first, LiDAR in the camera's holes) and the disagreement flags (module docstring);
+    "hollow" needs lid_low_n (low_count of the LiDAR), else it is all False."""
     has_c, has_l = cam.n > 0, lid.n > 0
     fused = np.where(has_c, cam.top, np.where(has_l, lid.top, np.nan))
     source = np.where(has_c, CAMERA, np.where(has_l, LIDAR_FILL, NONE)).astype(np.uint8)
@@ -106,11 +144,16 @@ def fuse(cam: CellStats, lid: CellStats, near: float = NEAR, under: float = UNDE
         dtop = np.where(both, lid.top - cam.top, np.nan)
         higher = both & (dtop > near)
         below = both & (lid.bottom < cam.top - under)
-    return {"fused": fused, "source": source, "both": both, "dtop": dtop, "higher": higher, "under": below}
+    hol = hollow(cam, lid_low_n) if lid_low_n is not None else np.zeros(cam.n.shape, bool)
+    return {"fused": fused, "source": source, "both": both, "dtop": dtop, "higher": higher, "under": below,
+            "hollow": hol}
 
 
-def summary(cam: CellStats, lid: CellStats, f: dict, area: np.ndarray, raised: float = RAISED) -> dict:
-    """Numbers for the work area (bool grid): coverage, what the LiDAR adds, how well the two agree, intensity."""
+def summary(cam: CellStats, lid: CellStats, f: dict, area: np.ndarray, raised: float = RAISED,
+            cam_med: np.ndarray | None = None, lid_med: np.ndarray | None = None) -> dict:
+    """Numbers for the work area (bool grid): coverage, what the LiDAR adds, how well the two agree, intensity.
+    With per-cell medians (cell_median) also the agreement of the medians, outside "under" and "hollow" cells: the
+    tops-based number is pushed up by the LiDAR's ~1 cm noise."""
     a = area.astype(bool)
     n_area = int(a.sum())
     has_c, has_l = (cam.n > 0) & a, (lid.n > 0) & a
@@ -133,9 +176,15 @@ def summary(cam: CellStats, lid: CellStats, f: dict, area: np.ndarray, raised: f
         "agree_p95_mm": round(1000 * float(np.percentile(d, 95)), 1) if len(d) else None,
         "lidar_higher_cells": int((f["higher"] & a).sum()),
         "lidar_under_cells": int((f["under"] & a).sum()),
+        "lidar_hollow_cells": int((f.get("hollow", np.zeros_like(a)) & a).sum()),
         "raised_cells": int(up.sum()),
         "raised_filled_by_lidar_cells": int((up & (f["source"] == LIDAR_FILL)).sum()),
     }
+    if cam_med is not None and lid_med is not None:
+        same = a & np.isfinite(cam_med) & np.isfinite(lid_med) & ~f["under"] & ~f.get("hollow", np.zeros_like(a))
+        dm = np.abs(lid_med - cam_med)[same]
+        out["agree_cell_median_mm"] = round(1000 * float(np.median(dm)), 1) if len(dm) else None
+        out["agree_cell_p95_mm"] = round(1000 * float(np.percentile(dm, 95)), 1) if len(dm) else None
     iv = lid.value
     for name, m in (("intensity_table", flat), ("intensity_raised", up)):
         v = iv[m & (lid.n > 0) & np.isfinite(iv)]

@@ -65,6 +65,57 @@ class FuseTest(unittest.TestCase):
         self.assertEqual(s["intensity_raised_median"], 50.0)
 
 
+class NearHollowTest(unittest.TestCase):
+    """Short-range cut, on-table counts and the "hollow" flag (12-10 scene 4a3: a tarp roof open toward the LiDAR)."""
+
+    def test_far_from_lidar_is_horizontal(self):
+        lidar = np.array([0.5, -0.65, 0.45])
+        p = np.array([[0.7, -0.65, 0.0], [0.5, -0.34, 0.3], [0.81, -0.65, 0.0]])    # 0.20, 0.31, 0.31 m away
+        np.testing.assert_array_equal(lf.far_from_lidar(p, lidar), [False, True, True])
+
+    def test_low_count(self):
+        p = np.array([[0.005, 0.005, 0]] * 3 + [[0.015, 0.005, 0]] * 2)
+        h = np.array([0.0, 0.01, 0.05, 0.0, 0.10])
+        np.testing.assert_array_equal(lf.low_count(p, h, np.zeros(2), (1, 2), 0.01), [[2, 1]])
+
+    def roof(self):
+        """10 x 10 cells: the camera sees a roof at 14 cm over rows/cols 2-7 (nothing lower there), table elsewhere."""
+        top = np.zeros((10, 10))
+        bottom = np.zeros((10, 10))
+        top[2:8, 2:8] = 0.14
+        bottom[2:8, 2:8] = 0.13
+        bottom[6, 3] = 0.0                       # here the camera also sees the table: not hollow (nor next to it)
+        return lf.CellStats(np.full((10, 10), 50), top, bottom, np.full((10, 10), nan))
+
+    def test_hollow_only_inside_a_surface_the_camera_sees_alone(self):
+        cam = self.roof()
+        low = np.zeros((10, 10), int)
+        low[4, 3:7] = 5                          # LiDAR on the table under the roof
+        low[2, 2] = 5                            # ... at the roof's edge (table beside an object): inset drops it
+        low[0, 0] = 5                            # bare table
+        low[3, 6] = 2                            # too few points
+        h = lf.hollow(cam, low)
+        self.assertEqual(sorted(zip(*np.nonzero(h))), [(4, 3), (4, 4), (4, 5), (4, 6)])
+        low[6, 3] = 5
+        self.assertFalse(lf.hollow(cam, low)[6, 3])
+
+    def test_fuse_and_summary_count_hollow_and_skip_it_in_the_median_agreement(self):
+        cam = self.roof()
+        bottom = cam.top - 0.005
+        bottom[4, 3:7] = 0.0                     # under the roof the LiDAR reaches the table
+        lid = lf.CellStats(np.full((10, 10), 20), cam.top + 0.005, bottom, np.full((10, 10), 10.0))
+        low = np.zeros((10, 10), int)
+        low[4, 3:7] = 5
+        f = lf.fuse(cam, lid, lid_low_n=low)
+        cam_med = cam.top.copy()
+        lid_med = cam.top + 0.004
+        lid_med[4, 3:7] = 0.07                   # half way between the roof and the table: left out
+        s = lf.summary(cam, lid, f, np.ones((10, 10), bool), cam_med=cam_med, lid_med=lid_med)
+        self.assertEqual(s["lidar_hollow_cells"], 4)
+        self.assertAlmostEqual(s["agree_cell_median_mm"], 4.0)
+        self.assertNotIn("agree_cell_median_mm", lf.summary(cam, lid, f, np.ones((10, 10), bool)))
+
+
 class MedianMotionTest(unittest.TestCase):
     def test_cell_median_ignores_one_high_point(self):
         p = np.array([[0.005, 0.005, 0]] * 5 + [[0.015, 0.005, 0]] * 2)
@@ -185,6 +236,9 @@ class OverlayToolTest(unittest.TestCase):
             self.assertGreater(s["raised_filled_by_lidar_cells"], 10)
             self.assertGreater(s["intensity_raised_median"], s["intensity_table_median"])
             self.assertLess(s["table_tilt_deg"], 0.1)
+            self.assertEqual(s["lidar_hollow_cells"], 0)            # a solid box is not hollow, not even at its edges
+            z = np.load(os.path.join(out, "fused.npz"))
+            self.assertIn("hollow", z.files)
 
 
 if __name__ == "__main__":
