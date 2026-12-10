@@ -7,8 +7,8 @@ Modes (one per check of the plan, S3):
          suggested touch threshold `lag_mm`. Nothing may trigger.
   touch  touches on bare table spots (camera plane, wide band ±25 mm, no press): the touch heights, and with
          --save-plane and >= 3 spots the touched table plane → grasp/config/table_touch.json.
-  press  touch then press --press-mm on a kitchen scale (jaws closed) and hold --hold-s; type the grams it shows:
-         force vs lag (and the sign of the press).
+  press  touch then press --press-mm on a kitchen scale (jaws closed; --surface-mm = the scale's height) and hold
+         --hold-s; type the grams it shows: force vs lag (and the sign of the press).
   pinch  touch, press, close slowly (--grip-s, keeping the press), lift 10 cm; you type whether the tarp is held.
   grip   no arm motion: hold tarp layers between the jaws, the gripper closes slowly; its final position, effort and
          stall (velocity → 0 with effort > 0.3 Nm) per layer count.
@@ -166,6 +166,9 @@ def main(argv=None) -> int:
     ap.add_argument("--speed", type=float, default=None, help="descent speed [m/s] (default contact.json)")
     ap.add_argument("--press-mm", type=float, default=None)
     ap.add_argument("--start-mm", type=float, default=None, help="descent start: lowest corner this high [mm]")
+    ap.add_argument("--surface-mm", type=float, default=0.0,
+                    help="the surface under the fingertips is this high above the table (e.g. a kitchen scale) [mm]: "
+                         "the start and the accepted touch band move up with it")
     ap.add_argument("--grip-s", type=float, default=2.5)
     ap.add_argument("--hold-s", type=float, default=8.0, help="press: hold this long [s]")
     ap.add_argument("--lift", type=float, default=0.10)
@@ -196,7 +199,10 @@ def main(argv=None) -> int:
     a._plane = (n, d)
     if a.mode == "touch" or src != "touch":
         cfg.band_lo_mm, cfg.band_hi_mm = -25.0, 25.0  # the camera plane can be off by about ±5 mm, more at the edges
-    h_start = (a.start_mm if a.start_mm is not None else (70.0 if a.mode == "free" else cfg.start_above_mm)) / 1000
+    if a.surface_mm:
+        cfg.band_lo_mm, cfg.band_hi_mm = a.surface_mm - 10.0, a.surface_mm + 15.0
+    h_start = (a.start_mm if a.start_mm is not None else
+               (70.0 if a.mode == "free" else cfg.start_above_mm) + a.surface_mm) / 1000
     h_end = 0.03 if a.mode == "free" else (-cfg.press_mm / 1000 if src == "touch" else -cfg.backstop_mm / 1000)
     jaws = a.jaws or ("closed" if a.mode in ("free", "press") else "open")
     print(f"[touch] {a.mode}: table plane from {src} (n={np.round(n, 4).tolist()}, d={d:+.4f}); descent "
