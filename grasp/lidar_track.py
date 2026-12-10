@@ -8,6 +8,11 @@ ICP in the LiDAR's own frame, over the whole room) and the calibration is carrie
     T_base_lidar(now) = T_base_lidar(calibration) @ T_ref_now      (T_ref_now: now's LiDAR frame -> the reference's)
 
 The work area (where the sheet and objects change between scans) and the arm are left out of the alignment.
+
+When both scans have the IMU's gravity, the alignment's tilt is checked against it: the IMU's "up" in now's frame,
+turned by T_ref_now, should be the reference's "up" (12-10: 0.13-0.17 deg on good scans). A scan whose room changed a
+lot (12-10 scene 3: a tarp hanging off the table, objects moved; only 49% of the scan lined up) is still accepted down
+to MIN_FITNESS_IMU when the IMU agrees, and any alignment the IMU contradicts by more than MAX_IMU_DEG is refused.
 """
 from __future__ import annotations
 
@@ -17,6 +22,8 @@ STAGES = (0.10, 0.04, 0.02)   # ICP max correspondence distances [m], coarse to 
 VOXEL = 0.02                  # [m]
 MAX_TURN_DEG = 10.0           # a bigger change means the LiDAR was moved: recalibrate instead
 MIN_FITNESS = 0.5             # share of the scan that found the reference within the last stage's distance
+MIN_FITNESS_IMU = 0.35        # ... when the IMU confirms the alignment's tilt
+MAX_IMU_DEG = 0.6             # the alignment's tilt vs the IMU's (12-10: 0.13-0.17 deg on good scans, 0.37 on scene 3)
 
 
 class TrackError(RuntimeError):
@@ -46,11 +53,25 @@ def static_points(p_lidar: np.ndarray, T_base_lidar: np.ndarray, area_xy: tuple[
     return p_lidar[keep]
 
 
+def imu_tilt_error(T_ref_now: np.ndarray, ref_gravity, now_gravity) -> float | None:
+    """Angle [deg] between the IMU's up in the reference frame and now's up carried there by T_ref_now (0 = the
+    alignment's tilt matches the IMU). None when either scan has no gravity (no IMU, or NaN)."""
+    if ref_gravity is None or now_gravity is None:
+        return None
+    g0, g1 = np.asarray(ref_gravity, float), np.asarray(now_gravity, float)
+    if not (np.isfinite(g0).all() and np.isfinite(g1).all()) or min(np.linalg.norm(g0), np.linalg.norm(g1)) < 1e-6:
+        return None
+    a = T_ref_now[:3, :3] @ (g1 / np.linalg.norm(g1))
+    return float(np.degrees(np.arccos(np.clip(a @ (g0 / np.linalg.norm(g0)), -1, 1))))
+
+
 def track(ref_lidar: np.ndarray, now_lidar: np.ndarray, T_base_lidar: np.ndarray,
-          area_xy: tuple[np.ndarray, np.ndarray] | None = None, table_z: float = 0.0) -> dict:
+          area_xy: tuple[np.ndarray, np.ndarray] | None = None, table_z: float = 0.0,
+          ref_gravity=None, now_gravity=None) -> dict:
     """T_base_lidar for `now_lidar` (LiDAR frame), given the calibration's T_base_lidar and the LiDAR scan saved with
-    it (`ref_lidar`). Returns {"T_base_lidar", "T_ref_now", "turn_deg", "shift_m", "fitness", "rmse_m", "n"};
-    raises TrackError when the scans do not line up (moved too far, or too little of the room in common)."""
+    it (`ref_lidar`), optionally with both scans' IMU gravity (LiDAR frame). Returns {"T_base_lidar", "T_ref_now",
+    "turn_deg", "shift_m", "fitness", "rmse_m", "n", "imu_err_deg" (None without IMU)}; raises TrackError when the
+    scans do not line up (moved too far, too little of the room in common, or the IMU disagrees)."""
     import open3d as o3d
     reg = o3d.pipelines.registration
     ref = _pcd(static_points(ref_lidar, T_base_lidar, area_xy, table_z), VOXEL)
@@ -64,9 +85,14 @@ def track(ref_lidar: np.ndarray, now_lidar: np.ndarray, T_base_lidar: np.ndarray
     turn = float(np.degrees(np.arccos(np.clip((np.trace(T[:3, :3]) - 1) / 2, -1, 1))))
     out = {"T_ref_now": T, "T_base_lidar": T_base_lidar @ T, "turn_deg": turn,
            "shift_m": float(np.linalg.norm(T[:3, 3])), "fitness": float(r.fitness), "rmse_m": float(r.inlier_rmse),
-           "n": len(now.points)}
+           "n": len(now.points), "imu_err_deg": imu_tilt_error(T, ref_gravity, now_gravity)}
+    imu = out["imu_err_deg"]
     if turn > MAX_TURN_DEG:
         raise TrackError(f"the LiDAR turned {turn:.1f} deg since the calibration: it was moved, recalibrate")
-    if r.fitness < MIN_FITNESS:
-        raise TrackError(f"only {r.fitness:.0%} of the scan lines up with the calibration's (room changed?)")
+    if imu is not None and imu > MAX_IMU_DEG:
+        raise TrackError(f"the alignment's tilt is {imu:.2f} deg off the IMU's (fitness {r.fitness:.0%}): wrong match")
+    floor = MIN_FITNESS if imu is None else MIN_FITNESS_IMU
+    if r.fitness < floor:
+        raise TrackError(f"only {r.fitness:.0%} of the scan lines up with the calibration's (room changed?"
+                         + (")" if imu is None else f" the IMU agrees within {imu:.2f} deg, but under {floor:.0%})"))
     return out

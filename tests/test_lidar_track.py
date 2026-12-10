@@ -79,6 +79,36 @@ class TrackTest(unittest.TestCase):
         with self.assertRaises(TrackError):
             track(ref, now, T_CAL, AREA)
 
+    def test_imu_confirms_a_low_fitness_match_and_refuses_one_it_contradicts(self):
+        from grasp import lidar_track as lt
+        rng = np.random.default_rng(2)
+        ref = scan(T_CAL, room(), rng)
+        T_now = T_CAL @ lc.rt(rot("y", 2.0) @ rot("x", 1.5), [0.002, 0.001, 0.0])
+        now = scan(T_now, np.vstack([room(), tarp()]), rng)
+        up = np.array([0, 0, 9.81])                                   # specific force at rest, base frame
+        g_ref, g_now = T_CAL[:3, :3].T @ up, T_now[:3, :3].T @ up
+        keep = lt.MIN_FITNESS
+        try:
+            lt.MIN_FITNESS = 0.999                                    # the share alone would refuse it ...
+            with self.assertRaises(lt.TrackError):
+                lt.track(ref, now, T_CAL, AREA)
+            r = lt.track(ref, now, T_CAL, AREA, ref_gravity=g_ref, now_gravity=g_now)   # ... the IMU confirms it
+            self.assertLess(r["imu_err_deg"], 0.1)
+            bad = rot("x", 1.0) @ g_now                               # an IMU 1 deg off what the room says
+            with self.assertRaisesRegex(lt.TrackError, "IMU"):
+                lt.track(ref, now, T_CAL, AREA, ref_gravity=g_ref, now_gravity=bad)
+        finally:
+            lt.MIN_FITNESS = keep
+
+    def test_imu_tilt_error(self):
+        from grasp.lidar_track import imu_tilt_error
+        g = np.array([0, 0, 9.8])
+        self.assertAlmostEqual(imu_tilt_error(lc.rt(rot("z", 30.0), [0, 0, 0]), g, g), 0.0, places=6)   # yaw: no tilt
+        self.assertAlmostEqual(imu_tilt_error(np.eye(4), g, rot("x", 2.0) @ g), 2.0, places=6)
+        self.assertAlmostEqual(imu_tilt_error(lc.rt(rot("x", 2.0), [0, 0, 0]), g, rot("x", -2.0) @ g), 0.0, places=6)
+        self.assertIsNone(imu_tilt_error(np.eye(4), None, g))
+        self.assertIsNone(imu_tilt_error(np.eye(4), g, [np.nan] * 3))
+
     def test_static_points_leave_out_the_work_area_and_the_arm(self):
         from grasp.lidar_track import static_points
         pts = np.array([[0.1, -0.35, 0.02], [0.0, 0.1, 0.1], [-1.2, 0.8, 0.5], [0.4, -0.5, 0.9]])

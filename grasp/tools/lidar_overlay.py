@@ -227,13 +227,18 @@ def main(argv=None) -> int:
     else:
         from grasp.lidar_track import TrackError, track
         try:
-            tr = track(np.load(ref_p)["points"], L, T_bl, (poly.min(0) - 0.10, poly.max(0) + 0.10),
-                       -d_t / max(n_t[2], 1e-6))
+            ref = np.load(ref_p)
+            g = lambda z: z["gravity"] if "gravity" in z.files else None  # noqa: E731
+            tr = track(ref["points"], L, T_bl, (poly.min(0) - 0.10, poly.max(0) + 0.10), -d_t / max(n_t[2], 1e-6),
+                       ref_gravity=g(ref), now_gravity=g(lid))
             T_bl = tr["T_base_lidar"]
+            imu = tr["imu_err_deg"]
             tracked = {"used": True, "reference": os.path.abspath(ref_p),
-                       **{k: round(tr[k], 4) for k in ("turn_deg", "shift_m", "fitness", "rmse_m")}}
+                       **{k: round(tr[k], 4) for k in ("turn_deg", "shift_m", "fitness", "rmse_m")},
+                       "imu_err_deg": None if imu is None else round(imu, 3)}
             print(f"[lidar-overlay] LiDAR turned {tr['turn_deg']:.2f} deg / moved {tr['shift_m'] * 1e3:.0f} mm since "
-                  f"the calibration's scan (fitness {tr['fitness']:.2f}); corrected", flush=True)
+                  f"the calibration's scan (fitness {tr['fitness']:.2f}, tilt vs IMU "
+                  f"{'n/a' if imu is None else f'{imu:.2f} deg'}); corrected", flush=True)
         except TrackError as e:
             tracked["why"] = str(e)
             print(f"[lidar-overlay] warning: tracking failed ({e}); using the calibration as it is", flush=True)
@@ -297,7 +302,9 @@ def main(argv=None) -> int:
              f"where both see: |LiDAR-camera| median {s['agree_median_mm']} mm, 95% {s['agree_p95_mm']} mm",
              f"LiDAR higher: {s['lidar_higher_cells']} cells, under: {s['lidar_under_cells']}",
              f"intensity table {s['intensity_table_median']}, raised {s['intensity_raised_median']}",
-             (f"LiDAR drift corrected: {tracked['turn_deg']:.2f} deg, {1000 * tracked['shift_m']:.0f} mm" if tracked["used"]
+             (f"LiDAR drift corrected: {tracked['turn_deg']:.2f} deg, {1000 * tracked['shift_m']:.0f} mm (fit "
+              f"{tracked['fitness']:.0%}, IMU {'n/a' if tracked['imu_err_deg'] is None else tracked['imu_err_deg']})"
+              if tracked["used"]
               else "LiDAR drift NOT corrected (" + tracked.get("why", "")[:40] + ")"),
              f"table tilt vs base z {tilt:.2f} deg; cell {100 * a.cell:.0f} cm",
              "seen from above, the stand camera looks up"]
