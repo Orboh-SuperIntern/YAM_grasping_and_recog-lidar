@@ -12,7 +12,8 @@ set -a
 . grasp/config/sites/yam-lab.env
 set +a
 export PYTHONPATH=.
-PY=${PY:-$HOME/work/recog/.venv/bin/python}
+# the arm driver (i2rt) is only in Shreyan's venv (used read-only, as for station_clear.py --go on 12-10)
+PY=${PY:-$HOME/projects/YAM_grasping_and_recog/.venv/bin/python}
 case " $* " in
   *" --go "*) sudo -n jetson_clocks 2>/dev/null || echo "[touch] could not run 'sudo jetson_clocks' (run it once by hand)" ;;
 esac
