@@ -4,6 +4,7 @@
 """
 import importlib.util
 import unittest
+from unittest import mock
 
 import numpy as np
 
@@ -109,6 +110,8 @@ class CalibrateTest(unittest.TestCase):
         self.assertLess(ang, 0.2)
         self.assertTrue(r["ok"], r["checks"])
         self.assertGreaterEqual(r["layout"]["matched"], 3)
+        self.assertEqual(r["passes"], 2)                    # pass 2 re-levels on the shared table ...
+        self.assertLess(r["levelling_fix_deg"], 0.5)        # ... which here is the plane pass 1 used already
         self.assertEqual(len(r["cylinders"]), 1)
         self.assertLess(r["cylinders"][0]["diff_m"], 0.004)
 
@@ -117,8 +120,72 @@ class CalibrateTest(unittest.TestCase):
         with self.assertRaises(lc.CalibrationError):
             lc.calibrate(cam, lid, up, CAM_POS)
 
+    def test_prior_start_when_the_layout_match_fails(self):
+        """The LiDAR was nudged (8 deg tilt, 1 cm) since the last calibration and the layout match finds nothing:
+        starting from the old calibration re-levelled by the IMU still recovers the true pose."""
+        cam, lid, up = camera_and_lidar()
+        Tt = T_TRUE()
+        T_old = Tt @ lc.rt(rot("x", 8.0), [0.01, 0.0, 0.0])
+        with mock.patch.object(lc, "match_layout", return_value=None):
+            r = lc.calibrate(cam, lid, up, CAM_POS, T_prior=T_old)
+        T = r["T_base_lidar"]
+        dR = Tt[:3, :3].T @ T[:3, :3]
+        ang = np.degrees(np.arccos(np.clip((np.trace(dR) - 1) / 2, -1, 1)))
+        self.assertEqual(r["layout"]["source"], "prior")
+        self.assertAlmostEqual(r["layout"]["tilt_change_deg"], 8.0, delta=0.5)
+        self.assertLess(np.linalg.norm(T[:3, 3] - Tt[:3, 3]), 0.002)
+        self.assertLess(ang, 0.2)
+        self.assertTrue(r["ok"], r["checks"])
+
+    def test_a_bigger_tilted_surface_above_the_table_is_passed_over(self):
+        """12-10, LiDAR in the fixture: the biggest horizontal plane under it was a surface 5 cm above the table,
+        5-7 deg tilted, and the table was the 2nd or 3rd. Every candidate is tried; the table's wins."""
+        cam, lid, up = camera_and_lidar()
+        orig = lc.horizontal_planes
+
+        def with_a_wrong_first(p, up_, rng, below, *a, **kw):
+            planes = orig(p, up_, rng, below, *a, **kw)
+            if not below:
+                return planes
+            n, d, _ = planes[0]
+            ax = np.cross(n, [1.0, 0, 0])
+            ax /= np.linalg.norm(ax)
+            n2 = np.cos(np.radians(5.0)) * n + np.sin(np.radians(5.0)) * ax
+            return [(n2, d - 0.05, np.abs(p @ n2 + d - 0.05) < 0.015)] + planes
+
+        with mock.patch.object(lc, "horizontal_planes", side_effect=with_a_wrong_first):
+            r = lc.calibrate(cam, lid, up, CAM_POS)
+        T, Tt = r["T_base_lidar"], T_TRUE()
+        dR = Tt[:3, :3].T @ T[:3, :3]
+        self.assertNotEqual(r["plane_rank"], 1)          # the table may come as several near-equal planes
+        self.assertLess(np.linalg.norm(T[:3, 3] - Tt[:3, 3]), 0.002)
+        self.assertLess(np.degrees(np.arccos(np.clip((np.trace(dR) - 1) / 2, -1, 1))), 0.2)
+        self.assertTrue(r["ok"], r["checks"])
+
+    def test_failed_layout_without_prior_is_refused(self):
+        cam, lid, up = camera_and_lidar()
+        with mock.patch.object(lc, "match_layout", return_value=None):
+            with self.assertRaises(lc.CalibrationError):
+                lc.calibrate(cam, lid, up, CAM_POS)
+
 
 class PiecesTest(unittest.TestCase):
+    def test_shared_table_ignores_a_bigger_tilted_surface_outside_the_camera_view(self):
+        """12-10: the LiDAR's biggest "horizontal" plane blended desk tops across the room, 6.5 deg off the table
+        under the objects. shared_table only looks where the camera sees the table, so it finds the real table."""
+        rng = np.random.default_rng(3)
+        cam_xy = np.column_stack([rng.uniform(-0.4, 0.5, 4000), rng.uniform(-0.6, 0.05, 4000)])
+        mask = lc.table_mask(cam_xy)
+        table = np.column_stack([rng.uniform(-0.4, 0.5, 20000), rng.uniform(-0.6, 0.05, 20000), rng.normal(0.008, 0.004, 20000)])
+        far = np.column_stack([rng.uniform(-3.0, 3.0, 80000), rng.uniform(0.3, 3.0, 80000)])
+        tilted = np.column_stack([far, 0.008 + np.tan(np.radians(6.5)) * (far[:, 1] - 0.3)])   # 4x the points, outside
+        obj, _ = box(0.1, -0.3, 0.1, 0.1, 0.2, 0, 0.005)
+        c, n, k = lc.shared_table(np.vstack([table, tilted, obj]), mask, 0.008, 0.22, rng)
+        self.assertLess(np.degrees(np.arccos(n[2])), 0.3)
+        self.assertAlmostEqual(c[2], 0.008, delta=0.002)
+        self.assertGreater(k, 10000)
+        self.assertIsNone(lc.shared_table(tilted[tilted[:, 1] > 1.0], mask, 0.008, 0.22, rng))
+
     def test_information_of_a_plane_leaves_yaw_and_xy_free(self):
         rng = np.random.default_rng(1)
         p = np.column_stack([rng.uniform(-0.5, 0.5, 2000), rng.uniform(-0.5, 0.5, 2000), np.zeros(2000)])
@@ -139,6 +206,16 @@ class PiecesTest(unittest.TestCase):
         self.assertEqual(m["matched"], 3)
         self.assertAlmostEqual(m["yaw"], yaw, places=3)
         np.testing.assert_allclose(m["t"], t, atol=1e-3)
+
+    def test_rot_between_stays_a_rotation_near_180_degrees(self):
+        """12-10: the LiDAR dome straight down puts its table normal ~177 deg from base z; the old formula turned a
+        1.7e-5 error in |a| into a 5 % stretch. Also exactly opposite and exactly equal directions."""
+        z = np.array([0, 0, 1.0])
+        for a in (rot("x", 177.0) @ z * 1.000017, rot("y", 179.9) @ z, -z, z, rot("x", 30.0) @ z):
+            R = lc.rot_between(a, z)
+            self.assertLess(np.abs(R.T @ R - np.eye(3)).max(), 1e-12)
+            self.assertAlmostEqual(np.linalg.det(R), 1.0, places=12)
+            self.assertLess(np.linalg.norm(R @ (a / np.linalg.norm(a)) - z), 1e-9)
 
     def test_level_puts_the_plane_at_table_height(self):
         n = rot("x", 30) @ np.array([0, 0, 1.0])

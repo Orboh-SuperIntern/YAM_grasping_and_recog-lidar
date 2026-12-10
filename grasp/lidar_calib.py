@@ -47,12 +47,24 @@ def plane_fit(p: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
 
 
 def rot_between(a: np.ndarray, b: np.ndarray) -> np.ndarray:
-    """Smallest rotation taking unit vector a onto unit vector b."""
-    v, c = np.cross(a, b), float(a @ b)
-    if np.linalg.norm(v) < 1e-12:
-        return np.eye(3) if c > 0 else np.diag([1.0, -1.0, -1.0])
-    k = np.array([[0, -v[2], v[1]], [v[2], 0, -v[0]], [-v[1], v[0], 0]])
-    return np.eye(3) + k + k @ k / (1 + c)
+    """Smallest rotation taking direction a onto direction b (normalised here).
+
+    Axis-angle (Rodrigues) with a unit axis, so the result is a proper rotation at any angle. The shorter form
+    I + K + K^2 / (1 + a.b) divides by ~0 near 180 deg: on 12-10, with the LiDAR dome straight down (a.b = -0.9986),
+    a 1.7e-5 error in |a| became a 5 % stretch in the calibration."""
+    a = np.asarray(a, float) / np.linalg.norm(a)
+    b = np.asarray(b, float) / np.linalg.norm(b)
+    v, c = np.cross(a, b), float(np.clip(a @ b, -1.0, 1.0))
+    s = float(np.linalg.norm(v))
+    if s < 1e-12:
+        if c > 0:
+            return np.eye(3)
+        p = np.cross(a, [1.0, 0, 0] if abs(a[0]) < 0.9 else [0, 1.0, 0])   # any axis perpendicular to a
+        p /= np.linalg.norm(p)
+        return 2 * np.outer(p, p) - np.eye(3)                                 # 180 deg about p
+    k = v / s
+    K = np.array([[0, -k[2], k[1]], [k[2], 0, -k[0]], [-k[1], k[0], 0]])
+    return np.eye(3) + s * K + (1 - c) * K @ K
 
 
 def rt(R: np.ndarray, t) -> np.ndarray:
@@ -72,12 +84,12 @@ def rot_z(yaw: float) -> np.ndarray:
     return np.array([[c, -s, 0], [s, c, 0], [0, 0, 1.0]])
 
 
-def horizontal_plane(p: np.ndarray, up: np.ndarray, rng: np.random.Generator, below: bool, n_sample: int = 150_000,
-                     tol: float = 0.015, max_tilt_deg: float = 10.0):
-    """Biggest plane within max_tilt_deg of horizontal (and below the origin if `below`), refit on all of p.
-    Returns (n pointing up, d, inlier mask over p) or None."""
+def horizontal_planes(p: np.ndarray, up: np.ndarray, rng: np.random.Generator, below: bool, n_sample: int = 150_000,
+                      tol: float = 0.015, max_tilt_deg: float = 10.0) -> list:
+    """Every plane within max_tilt_deg of horizontal (and below the origin if `below`), biggest first, each refit on
+    all of p. Returns a list of (n pointing up, d, inlier mask over p)."""
     q = p[rng.choice(len(p), min(n_sample, len(p)), replace=False)]
-    best, rest = None, q
+    found, rest = [], q
     for _ in range(6):
         if len(rest) < 500:
             break
@@ -87,16 +99,24 @@ def horizontal_plane(p: np.ndarray, up: np.ndarray, rng: np.random.Generator, be
         if n @ up < 0:
             n, d = -n, -d
         tilt = np.degrees(np.arccos(np.clip(n @ up, -1, 1)))
-        if tilt < max_tilt_deg and (d > 0.05 or not below) and (best is None or inl.sum() > best[2]):
-            best = (n, d, int(inl.sum()))
+        if tilt < max_tilt_deg and (d > 0.05 or not below):
+            found.append((n, d, int(inl.sum())))
         rest = rest[~inl]
-    if best is None:
-        return None
-    n, d = best[0], best[1]
-    near = np.abs(p @ n + d) < tol             # refit on all points near the chosen plane
-    c, n2 = plane_fit(p[near])
-    n2 = n2 if n2 @ n > 0 else -n2
-    return n2, float(-n2 @ c), np.abs((p - c) @ n2) < tol
+    out = []
+    for n, d, _ in sorted(found, key=lambda f: -f[2]):
+        near = np.abs(p @ n + d) < tol         # refit on all points near the plane
+        c, n2 = plane_fit(p[near])
+        n2 = n2 if n2 @ n > 0 else -n2
+        out.append((n2, float(-n2 @ c), np.abs((p - c) @ n2) < tol))
+    return out
+
+
+def horizontal_plane(p: np.ndarray, up: np.ndarray, rng: np.random.Generator, below: bool, n_sample: int = 150_000,
+                     tol: float = 0.015, max_tilt_deg: float = 10.0):
+    """Biggest plane within max_tilt_deg of horizontal (and below the origin if `below`), refit on all of p.
+    Returns (n pointing up, d, inlier mask over p) or None."""
+    planes = horizontal_planes(p, up, rng, below, n_sample, tol, max_tilt_deg)
+    return planes[0] if planes else None
 
 
 def level(n: np.ndarray, d: float, table_z: float) -> np.ndarray:
@@ -173,6 +193,26 @@ def match_layout(cam: list[dict], lid: list[dict], h_tol: float = 0.04, d_tol: f
             "pairs": [(int(p[0]), int(p[1])) for p in pairs], "candidates": len(cands)}
 
 
+def layout_from_prior(T_prior: np.ndarray, T0: np.ndarray, up: np.ndarray, cam: list[dict], lid: list[dict],
+                      h_tol: float = 0.04, in_tol: float = 0.10) -> dict:
+    """Yaw + x/y from an earlier T_base_lidar, for when match_layout fails after the LiDAR was nudged.
+
+    The earlier rotation is first turned by the smallest rotation that takes today's IMU "up" onto the earlier one
+    (tilt from the IMU; yaw and position kept), then expressed relative to today's levelled frame T0. ICP refines it
+    and its shift is still checked against LIMITS, so a wrong prior fails the checks instead of passing silently."""
+    up_old = T_prior[:3, :3].T @ np.array([0, 0, 1.0])
+    R = T_prior[:3, :3] @ rot_between(up, up_old)
+    M = rt(R, T_prior[:3, 3]) @ np.linalg.inv(T0)
+    yaw = float(np.arctan2(M[1, 0], M[0, 0]))
+    t = M[:2, 3].copy()
+    C = np.array([o["top"][:2] for o in cam]).reshape(-1, 2); Hc = np.array([o["height"] for o in cam])
+    Lx = np.array([o["top"][:2] for o in lid]).reshape(-1, 2); Hl = np.array([o["height"] for o in lid])
+    pairs = _pairs(C, Hc, Lx @ rot_z(yaw)[:2, :2].T + t, Hl, in_tol, h_tol) if len(C) and len(Lx) else []
+    return {"yaw": yaw, "t": t, "matched": len(pairs), "second": 0, "pairs": [(int(i), int(k)) for i, k, _ in pairs],
+            "candidates": 0, "source": "prior",
+            "tilt_change_deg": float(np.degrees(np.arccos(np.clip(up @ up_old, -1, 1))))}
+
+
 def _pairs(C, Hc, Lt, Hl, in_tol, h_tol):
     """Greedy one-to-one matches (camera index, LiDAR index, distance) within in_tol and h_tol."""
     out, used = [], set()
@@ -237,7 +277,8 @@ def objects(p_base: np.ndarray, table_z: float, mask_lo, min_cells: int = 15, to
 # table plane moves that much (0.64-0.83 deg from base z between captures, 0.4 deg in the hand-eye). 1 deg = ~5 mm
 # of height difference at the edge of the camera's table area.
 LIMITS = {"icp_rmse_m": 0.010, "information_ratio": 1e-3, "table_dz_m": 0.005, "table_tilt_deg": 1.0,
-          "face_bias_m": 0.010, "objects_matched": 3, "icp_shift_m": 0.05}
+          "face_bias_m": 0.010, "objects_matched": 3, "icp_shift_m": 0.05,
+          "rigid": 1e-6}   # max |R^T R - I|: the result must be a proper rotation (12-10: a 5 % stretch got through)
 MIN_OBJECT_HEIGHT = 0.05   # layout matching ignores lower blobs (on 12-08 depth holes split objects into low pieces)
 
 
@@ -245,11 +286,25 @@ class CalibrationError(RuntimeError):
     pass
 
 
+def shared_table(pb: np.ndarray, cmask, table_z: float, arm_radius: float, rng: np.random.Generator,
+                 band: float = 0.04, tol: float = 0.01):
+    """The table plane in points pb (base frame) where the camera sees the table: inside its table mask, within band
+    of table_z, away from the arm. Returns (centre, upward normal, inliers) or None."""
+    q = pb[in_mask(pb[:, :2], *cmask) & (np.abs(pb[:, 2] - table_z) < band) & (np.hypot(pb[:, 0], pb[:, 1]) > arm_radius)]
+    if len(q) < 500:
+        return None
+    _, _, inl = ransac_plane(q, rng, tol=tol)
+    c, n = plane_fit(q[inl])
+    return c, (n if n[2] > 0 else -n), int(inl.sum())
+
+
 def calibrate(cam_base: np.ndarray, lidar: np.ndarray, up: np.ndarray, cam_pos: np.ndarray, seed: int = 0,
-              max_range: float = 2.5, arm_radius: float = 0.22) -> dict:
+              max_range: float = 2.5, arm_radius: float = 0.22, T_prior: np.ndarray | None = None) -> dict:
     """T_base_lidar from the camera's points in base (cam_pos = camera centre in base), the LiDAR's points and IMU
     "up" (LiDAR frame). Points within arm_radius of the base's z axis (the folded arm at rest: the two sensors see
-    different sides of it) are left out of ICP and the checks. Returns the transform, every intermediate number and
+    different sides of it) are left out of ICP and the checks. If the object layout cannot be matched and T_prior
+    (an earlier T_base_lidar) is given, ICP starts from T_prior re-levelled by the IMU (layout_from_prior); the
+    result's layout["source"] says which start was used. Returns the transform, every intermediate number and
     the checks against LIMITS (grasp/lidar_calib_checks.py); raises CalibrationError when a step finds nothing."""
     from grasp import lidar_calib_checks as chk
 
@@ -264,36 +319,78 @@ def calibrate(cam_base: np.ndarray, lidar: np.ndarray, up: np.ndarray, cam_pos: 
     cmask = table_mask(cam_base[inl_c, :2])
     r = np.linalg.norm(lidar, axis=1)
     L = lidar[(r > 0.25) & (r < 4.0)]
-    lt = horizontal_plane(L, up, rng, below=True)
-    if lt is None:
+    cands = horizontal_planes(L, up, rng, below=True)
+    if not cands:
         raise CalibrationError("no horizontal plane below the LiDAR (is the table in its view? is 'up' right?)")
-    n_l, d_l, inl_l = lt
-    T0 = level(n_l, d_l, table_z)
-    Ll = apply(T0, L)
-    near = np.hypot(Ll[:, 0], Ll[:, 1]) < max_range
     cam_objs = objects(cam_base, table_z, cmask)
-    lid_objs = objects(Ll[near], table_z, table_mask(Ll[inl_l & near, :2]))
-    m = match_layout([o for o in cam_objs if o["height"] >= MIN_OBJECT_HEIGHT],
-                     [o for o in lid_objs if o["height"] >= MIN_OBJECT_HEIGHT])
-    if m is None or m["matched"] < LIMITS["objects_matched"]:
-        raise CalibrationError(f"the LiDAR's objects do not line up with the camera's ({0 if m is None else m['matched']}"
-                               f" matched of {len(cam_objs)} camera / {len(lid_objs)} LiDAR objects). If the camera's depth "
-                               "has holes (capture prints the valid fraction), capture again; otherwise put 3-5 objects of "
-                               "different heights (5-30 cm) spread over the camera's view, visible to both")
-    T1 = rt(rot_z(m["yaw"]), [m["t"][0], m["t"][1], 0.0]) @ T0
+    # The folded arm is left out of the layout match as it is of ICP and the checks (12-10: the camera found it as
+    # 1-2 "objects" at the base, which gave the match a second, equally good layout).
+    cam_tall = [o for o in cam_objs if o["height"] >= MIN_OBJECT_HEIGHT and np.hypot(*o["top"][:2]) > arm_radius]
 
     def crop(pb: np.ndarray) -> np.ndarray:
         return (in_mask(pb[:, :2], *cmask) & (pb[:, 2] > table_z - 0.03) & (pb[:, 2] < table_z + BAND[1] + 0.05)
                 & (np.hypot(pb[:, 0], pb[:, 1]) > arm_radius))
 
-    T, info = icp(L, cam_base[crop(cam_base)], T1, crop)
+    def solve(n_pl: np.ndarray, d_pl: float, inl_pl: np.ndarray):
+        """Level on the given LiDAR plane, match the layout (or the prior), ICP. None when nothing lines up."""
+        T0 = level(n_pl, d_pl, table_z)
+        Ll = apply(T0, L)
+        near = np.hypot(Ll[:, 0], Ll[:, 1]) < max_range
+        lid_objs = objects(Ll[near], table_z, table_mask(Ll[inl_pl & near, :2]))
+        lid_tall = [o for o in lid_objs if o["height"] >= MIN_OBJECT_HEIGHT]
+        m = match_layout(cam_tall, lid_tall)
+        if m is not None:
+            m["source"] = "layout"
+        if (m is None or m["matched"] < LIMITS["objects_matched"]) and T_prior is not None:
+            m = layout_from_prior(np.asarray(T_prior, float), T0, up, cam_tall, lid_tall)
+        if m is None or (m["source"] == "layout" and m["matched"] < LIMITS["objects_matched"]):
+            return None, m, lid_objs
+        T1 = rt(rot_z(m["yaw"]), [m["t"][0], m["t"][1], 0.0]) @ T0
+        T, info = icp(L, cam_base[crop(cam_base)], T1, crop)
+        return (T1, T, info), m, lid_objs
+
+    # Pass 1 levels on each horizontal plane under the LiDAR in turn and keeps the one whose objects line up best:
+    # the biggest is not always the table under the objects (12-10: in the fixture the biggest was a surface 5 cm
+    # above the table right under the LiDAR, 5-7 deg tilted, and the table was the 2nd or 3rd plane).
+    # Pass 2 levels on the table where the camera sees it (found in pass 1's LiDAR points) and solves again.
+    best = None
+    for n_k, d_k, inl_k in cands:
+        res_k, m_k, objs_k = solve(n_k, d_k, inl_k)
+        if best is None and res_k is None:
+            m, lid_objs = m_k, objs_k                    # for the error message if no plane works
+        if res_k is not None:
+            score = (m_k["matched"], -res_k[2]["rmse"])
+            if best is None or score > best[0]:
+                best = (score, res_k, m_k, objs_k, (n_k, d_k))
+    res = None if best is None else best[1]
+    if res is None:
+        raise CalibrationError(f"the LiDAR's objects do not line up with the camera's ({0 if m is None else m['matched']}"
+                               f" matched of {len(cam_objs)} camera / {len(lid_objs)} LiDAR objects). If the camera's depth "
+                               "has holes (capture prints the valid fraction), capture again; otherwise put 3-5 objects of "
+                               "different heights (5-30 cm) spread over the camera's view, visible to both")
+    _, res, m, lid_objs, (n_l, d_l) = best
+    plane_rank = [i for i, c in enumerate(cands) if c[0] is n_l][0] + 1
+    passes, levelling_fix = 1, 0.0
+    st = shared_table(apply(res[1], L), cmask, table_z, arm_radius, rng)
+    if st is not None:
+        R1, t1 = res[1][:3, :3], res[1][:3, 3]
+        n2 = R1.T @ st[1]                                   # the shared table in the LiDAR frame
+        n2 /= np.linalg.norm(n2)
+        d2 = float(-n2 @ (R1.T @ (st[0] - t1)))
+        levelling_fix = float(np.degrees(np.arccos(np.clip(abs(n2 @ n_l), -1, 1))))
+        res2, m2, lid_objs2 = solve(n2, d2, np.abs(L @ n2 + d2) < 0.015)
+        if res2 is not None:
+            res, m, lid_objs, passes = res2, m2, lid_objs2, 2
+            n_l, d_l = n2, d2
+    T1, T, info = res
+    rigid = float(np.abs(T[:3, :3].T @ T[:3, :3] - np.eye(3)).max())
     shift = float(np.linalg.norm(T[:3, 3] - T1[:3, 3]))   # large = ICP had to fix a wrong layout match
     Lb = apply(T, L)
     inf = chk.information(apply(T, info["src"]), info["dst"], info["dst_normals"], info["max_dist"])
-    tb = Lb[inl_l]
-    tb = tb[in_mask(tb[:, :2], *cmask)]
-    c1, n1 = plane_fit(tb)
-    n1 = n1 if n1[2] > 0 else -n1
+    st = shared_table(Lb, cmask, table_z, arm_radius, rng)
+    if st is None:
+        raise CalibrationError("the LiDAR sees no table where the camera does (after alignment)")
+    c1, n1, n_tb = st
     dz = float(c1[2] - (n1[0] * (c0[0] - c1[0]) + n1[1] * (c0[1] - c1[1])) / n1[2] - table_z)
     tilt = float(np.degrees(np.arccos(np.clip(n1 @ n_c, -1, 1))))
     faces = chk.face_residuals(Lb, cam_base, cam_pos, lambda p: crop(p) & (p[:, 2] > table_z - 0.01), table_z)
@@ -306,7 +403,8 @@ def calibrate(cam_base: np.ndarray, lidar: np.ndarray, up: np.ndarray, cam_pos: 
               "table_tilt_deg": (tilt, tilt <= LIMITS["table_tilt_deg"]),
               "face_bias_m": (bias, bias <= LIMITS["face_bias_m"]),
               "objects_matched": (len(pairs), len(pairs) >= LIMITS["objects_matched"]),
-              "icp_shift_m": (shift, shift <= LIMITS["icp_shift_m"])}
+              "icp_shift_m": (shift, shift <= LIMITS["icp_shift_m"]),
+              "rigid": (rigid, rigid <= LIMITS["rigid"] and np.linalg.det(T[:3, :3]) > 0)}
     return {"T_base_lidar": T, "T_init": T1, "table_z": table_z,
             "camera_table_tilt_deg": float(np.degrees(np.arccos(np.clip(n_c[2], -1, 1)))),
             "lidar_table_height_m": d_l, "lidar_table_vs_gravity_deg": float(np.degrees(np.arccos(np.clip(n_l @ up, -1, 1)))),
@@ -314,7 +412,8 @@ def calibrate(cam_base: np.ndarray, lidar: np.ndarray, up: np.ndarray, cam_pos: 
             "camera_objects": [{"top": o["top"].round(4).tolist(), "height": round(o["height"], 4)} for o in cam_objs],
             "lidar_objects_considered": len(lid_objs),
             "icp": {k: info[k] for k in ("fitness", "rmse", "voxel", "max_dist", "n_src")},
-            "information": inf, "table": {"dz_m": dz, "tilt_deg": tilt, "n_points": len(tb)}, "faces": faces,
+            "information": inf, "table": {"dz_m": dz, "tilt_deg": tilt, "n_points": n_tb}, "faces": faces,
+            "passes": passes, "levelling_fix_deg": levelling_fix, "plane_rank": plane_rank, "planes_tried": len(cands),
             "objects": pairs, "cylinders": cyl,
             "checks": {k: {"value": float(v), "limit": LIMITS[k], "ok": bool(ok)} for k, (v, ok) in checks.items()},
             "ok": all(ok for _, ok in checks.values())}

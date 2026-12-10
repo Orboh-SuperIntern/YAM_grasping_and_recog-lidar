@@ -32,7 +32,7 @@ T_BASE_LIDAR = os.path.join(REPO, "grasp", "config", "T_base_lidar.json")
 
 def cmd_capture(a: argparse.Namespace) -> int:
     """LiDAR snapshot + gravity, then one camera frame, saved together."""
-    from grasp.capture import CHEST_SERIAL, capture, save_capture
+    from grasp.capture import CHEST_SERIAL, capture, capture_median, save_capture
     from grasp.lidar import LidarClient
 
     cli = LidarClient()
@@ -48,8 +48,14 @@ def cmd_capture(a: argparse.Namespace) -> int:
         print(f"[lidar-calib] warning: the LiDAR is shaking ({st['imu_shake']:.3f} m/s^2)", flush=True)
     snap = cli.snapshot(seconds=a.seconds)
     t_lidar = time.time()
-    best = None
-    for k in range(a.tries):  # depth quality varies (12-08: 95 %, 69 %, 88 % valid within 10 min): keep the best
+    best, cam_stats = None, None
+    if a.frames > 1:  # 12-10: single frames moved the result 2.6 deg between captures of a still scene
+        color, depth_m, K, intr, cam_stats = capture_median(a.serial or CHEST_SERIAL, frames=a.frames)
+        valid = float(np.mean(depth_m > 0))
+        print(f"[lidar-calib] camera: median of {a.frames} frames, {valid:.0%} valid depth kept "
+              f"({cam_stats['dropped_flicker']:.1%} dropped as flickering)", flush=True)
+        best = (valid, color, depth_m, K, intr)
+    for k in range(a.tries if best is None else 0):  # depth quality varies (12-08: 95 %, 69 %, 88 % valid within 10 min): keep the best
         color, depth_m, K, intr = capture(a.serial or CHEST_SERIAL, warmup=30, temporal_frames=10, hole_fill=False)
         valid = float(np.mean(depth_m > 0))
         print(f"[lidar-calib] camera frame {k + 1}/{a.tries}: {valid:.0%} valid depth", flush=True)
@@ -58,6 +64,8 @@ def cmd_capture(a: argparse.Namespace) -> int:
         if valid >= a.min_valid:
             break
     valid, color, depth_m, K, intr = best
+    if a.frames > 1:
+        a.min_valid = min(a.min_valid, 0.80)    # flickering pixels are dropped on purpose
     if valid < a.min_valid:
         print(f"[lidar-calib] warning: only {valid:.0%} valid depth (want {a.min_valid:.0%}); solve may fail", flush=True)
     t_cam = time.time()
@@ -69,6 +77,7 @@ def cmd_capture(a: argparse.Namespace) -> int:
         tbc = json.load(f)
     meta = {"t_lidar": t_lidar, "t_cam": t_cam, "lidar_status": st, "lidar_scans": len(snap.stamps),
             "lidar_points": len(snap), "camera_points": len(pts), "camera_serial": intr.get("serial"),
+            "camera_frames": a.frames, "camera_stats": cam_stats,
             "T_base_cam": tbc["T_base_cam"], "T_base_cam_created": tbc.get("created"), "T_base_cam_file": T_BASE_CAM}
     with open(os.path.join(a.out, "meta.json"), "w") as f:
         json.dump(meta, f, indent=1)
@@ -119,18 +128,28 @@ def cmd_solve(a: argparse.Namespace) -> int:
         print("[lidar-calib] this capture has no IMU gravity: recapture with the IMU converter running", flush=True)
         return 2
     pc, _ = depth_to_points(depth_m, K, None)
+    T_prior = None
+    prior_file = a.prior or T_BASE_LIDAR
+    if not a.no_prior and os.path.isfile(prior_file):
+        with open(prior_file) as f:
+            T_prior = np.array(json.load(f)["T_base_lidar"])
     t0 = time.time()
     try:
-        r = calibrate(apply(T_bc, pc), lid["points"], lid["gravity"], T_bc[:3, 3])
+        r = calibrate(apply(T_bc, pc), lid["points"], lid["gravity"], T_bc[:3, 3], T_prior=T_prior)
     except CalibrationError as e:
         print(f"[lidar-calib] failed: {e}", flush=True)
         return 1
     T = r.pop("T_base_lidar")
     T_init = r.pop("T_init")
     T_cl = np.linalg.inv(T_bc) @ T
-    print(f"[lidar-calib] solved in {time.time() - t0:.1f} s: layout {r['layout']['matched']} objects matched "
-          f"(next best {r['layout']['second']}), ICP moved it {np.linalg.norm(T[:3, 3] - T_init[:3, 3]) * 1e3:.0f} mm",
-          flush=True)
+    lay = r["layout"]
+    if lay.get("source") == "prior":
+        start = (f"layout match failed, so it started from the prior calibration (--prior, else the installed one) re-levelled by the IMU "
+                 f"(tilt changed {lay['tilt_change_deg']:.1f} deg; {lay['matched']} objects within 10 cm at the start)")
+    else:
+        start = f"layout {lay['matched']} objects matched (next best {lay['second']})"
+    print(f"[lidar-calib] solved in {time.time() - t0:.1f} s: {start}, ICP moved it "
+          f"{np.linalg.norm(T[:3, 3] - T_init[:3, 3]) * 1e3:.0f} mm", flush=True)
     for k, c in r["checks"].items():
         print(f"  {k:18s} {c['value']:9.4g}   limit {c['limit']:<7g} {'ok' if c['ok'] else 'FAIL'}", flush=True)
     for name, f in r["faces"].items():
@@ -169,10 +188,17 @@ def main() -> int:
     c.add_argument("--no-imu", action="store_true", help="capture without IMU gravity")
     c.add_argument("--tries", type=int, default=3, help="camera frames to try for good depth (default 3)")
     c.add_argument("--min-valid", type=float, default=0.93, help="valid-depth fraction that is good enough (0.93)")
+    c.add_argument("--frames", type=int, default=30,
+                   help="camera depth = per-pixel median of this many frames, flickering pixels dropped (default 30; "
+                        "1 = the old single filtered frame, best of --tries)")
     v = sub.add_parser("solve", help="calibrate from a capture folder")
     v.add_argument("dir")
     v.add_argument("--write", action="store_true", help=f"install the result as {os.path.relpath(T_BASE_LIDAR, REPO)}")
     v.add_argument("--force", action="store_true", help="with --write: install even if a check failed")
+    v.add_argument("--prior", default=None,
+                   help="calib.json / T_base_lidar.json to start from if the layout match fails (default: the installed one)")
+    v.add_argument("--no-prior", action="store_true",
+                   help="if the object layout cannot be matched, fail instead of starting from the installed calibration")
     a = ap.parse_args()
     if a.cmd == "capture":
         if not (a.serial or os.environ.get("GRASP_CAMERA_SERIAL")):

@@ -61,6 +61,55 @@ def hardware_reset(serial: str = "", wait_s: float = 8.0) -> None:
     time.sleep(wait_s)
 
 
+def capture_median(serial: str = CHEST_SERIAL, w: int = 640, h: int = 480, fps: int = 30, warmup: int = 30,
+                   frames: int = 30, min_valid: float = 0.7, spread_m: float = 0.008, spread_rel: float = 0.01):
+    """Depth that holds still: the per-pixel median of `frames` raw depth frames (aligned to colour), kept only where
+    the pixel is valid in >= min_valid of the frames and its spread (half the 16-84 % range) is <= spread_m +
+    spread_rel * depth; 0 elsewhere. On 12-10 single frames of a still scene differed by > 2 cm at 5 % of the points
+    (clear plastic, edges), which moved the LiDAR calibration by 2.6 deg between captures.
+    Thresholds from a 12-10 measurement of the still table scene at 0.77 m: the spread is 2 mm typical and <= 6 mm for
+    99 % of the near pixels in a good period; in bad periods (cause not found, the D405 has no projector) far more.
+    Returns (color, depth_m, K, intrinsics dict, stats)."""
+    import pyrealsense2 as rs
+
+    pipe, cfg = rs.pipeline(), rs.config()
+    if serial:
+        cfg.enable_device(serial)
+    cfg.enable_stream(rs.stream.color, w, h, rs.format.bgr8, fps)
+    cfg.enable_stream(rs.stream.depth, w, h, rs.format.z16, fps)
+    prof = pipe.start(cfg)
+    try:
+        sn = prof.get_device().get_info(rs.camera_info.serial_number)
+        depth_scale = prof.get_device().first_depth_sensor().get_depth_scale()
+        align = rs.align(rs.stream.color)
+        for _ in range(warmup):  # auto-exposure settling
+            pipe.wait_for_frames()
+        stack, color_f = [], None
+        for _ in range(frames):
+            fs = align.process(pipe.wait_for_frames())
+            stack.append(np.asanyarray(fs.get_depth_frame().get_data()).copy())
+            color_f = fs.get_color_frame()
+        intr = color_f.profile.as_video_stream_profile().intrinsics
+        color = np.asanyarray(color_f.get_data()).copy()
+    finally:
+        pipe.stop()
+    z = np.stack(stack).astype(np.float32) * depth_scale
+    z[z <= 0] = np.nan
+    valid_frac = np.mean(np.isfinite(z), axis=0)
+    with np.errstate(all="ignore"):
+        med = np.nanmedian(z, axis=0)
+        lo, hi = np.nanpercentile(z, [16, 84], axis=0)
+    keep = (valid_frac >= min_valid) & ((hi - lo) / 2 <= spread_m + spread_rel * med)
+    depth_m = np.where(keep, med, 0.0).astype(np.float32)
+    K = np.array([[intr.fx, 0, intr.ppx], [0, intr.fy, intr.ppy], [0, 0, 1]], dtype=np.float64)
+    intr_d = {"width": intr.width, "height": intr.height, "fx": intr.fx, "fy": intr.fy,
+              "ppx": intr.ppx, "ppy": intr.ppy, "model": str(intr.model), "coeffs": list(intr.coeffs),
+              "depth_scale": depth_scale, "serial": sn}
+    stats = {"frames": frames, "valid_any": float(np.mean(valid_frac > 0)), "kept": float(np.mean(keep)),
+             "dropped_flicker": float(np.mean((valid_frac > 0) & ~keep))}
+    return color, depth_m, K, intr_d, stats
+
+
 def _capture_once(serial, w, h, fps, warmup, temporal_frames, preset, hole_fill):
     import pyrealsense2 as rs
 
