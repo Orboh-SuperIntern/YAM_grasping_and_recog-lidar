@@ -1,0 +1,175 @@
+"""grasp/lidar_fuse.py + grasp/tools/lidar_overlay.py on made-up data (no LiDAR, no camera). LiDAR plan step P2.
+
+    PYTHONPATH=. ~/work/recog/.venv/bin/python -m unittest tests.test_lidar_fuse -q
+"""
+import importlib.util
+import json
+import os
+import tempfile
+import unittest
+
+import numpy as np
+
+from grasp import lidar_fuse as lf
+
+HAS_CV2 = importlib.util.find_spec("cv2") is not None
+REPO = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+nan = np.nan
+
+
+def stats(n, top, bottom=None, value=None) -> lf.CellStats:
+    n = np.array([n])
+    top = np.array([top], float)
+    bottom = top if bottom is None else np.array([bottom], float)
+    value = np.full(n.shape, nan) if value is None else np.array([value], float)
+    return lf.CellStats(n, top, bottom, value)
+
+
+class CellStatsTest(unittest.TestCase):
+    def test_count_top_bottom_value_per_cell(self):
+        p = np.array([[0.005, 0.005, 0], [0.006, 0.004, 0], [0.015, 0.005, 0], [0.5, 0.5, 0]])  # last is off the grid
+        h = np.array([0.1, 0.3, 0.2, 9.0])
+        s = lf.cell_stats(p, h, np.zeros(2), (1, 2), 0.01, values=np.array([10.0, 30.0, 5.0, 1.0]))
+        np.testing.assert_array_equal(s.n, [[2, 1]])
+        np.testing.assert_allclose(s.top, [[0.3, 0.2]])
+        np.testing.assert_allclose(s.bottom, [[0.1, 0.2]])
+        np.testing.assert_allclose(s.value, [[20.0, 5.0]])
+
+    def test_empty_cells_are_nan(self):
+        s = lf.cell_stats(np.array([[0.005, 0.005, 0]]), np.array([0.1]), np.zeros(2), (1, 2), 0.01)
+        self.assertTrue(np.isnan(s.top[0, 1]) and np.isnan(s.bottom[0, 1]) and np.isnan(s.value[0, 0]))
+
+
+class FuseTest(unittest.TestCase):
+    def setUp(self):
+        # cells: agree / camera hole / LiDAR 5 cm higher / LiDAR sees 6 cm under the camera's top
+        self.cam = stats([1, 0, 1, 1], [0.0, nan, 0.0, 0.0])
+        self.lid = stats([1, 1, 1, 1], [0.005, 0.05, 0.05, 0.0], [0.0, 0.05, 0.05, -0.06], [10, 50, 50, 10])
+        self.f = lf.fuse(self.cam, self.lid)
+
+    def test_camera_first_lidar_fills_holes(self):
+        np.testing.assert_allclose(self.f["fused"], [[0.0, 0.05, 0.0, 0.0]])
+        np.testing.assert_array_equal(self.f["source"], [[lf.CAMERA, lf.LIDAR_FILL, lf.CAMERA, lf.CAMERA]])
+
+    def test_flags(self):
+        np.testing.assert_array_equal(self.f["higher"], [[False, False, True, False]])
+        np.testing.assert_array_equal(self.f["under"], [[False, False, False, True]])
+        np.testing.assert_array_equal(self.f["both"], [[True, False, True, True]])
+
+    def test_summary(self):
+        s = lf.summary(self.cam, self.lid, self.f, np.ones((1, 4), bool))
+        self.assertEqual(s["camera_holes_pct"], 25.0)
+        self.assertEqual(s["lidar_fills_of_holes_pct"], 100.0)
+        self.assertEqual(s["raised_filled_by_lidar_cells"], 1)
+        self.assertEqual((s["lidar_higher_cells"], s["lidar_under_cells"]), (1, 1))
+        self.assertEqual(s["intensity_raised_median"], 50.0)
+
+
+class DisplayTest(unittest.TestCase):
+    def test_turn_puts_the_viewing_direction_up(self):
+        for axis, k in (((1, 0, -1), 0), ((0, 1, -1), -1), ((-1, 0, -1), 2), ((0, -1, -1), 1)):
+            T = np.eye(4)
+            T[:3, 2] = np.array(axis) / np.linalg.norm(axis)
+            self.assertEqual(lf.display_turn(T), k, axis)
+            g = np.zeros((5, 7))                       # rows = y, cols = x
+            far = np.array(axis[:2])                   # the cell furthest along the viewing direction
+            g[2 + far[1] * 2, 3 + far[0] * 3] = 1
+            r, _ = np.argwhere(lf.to_display(g, k))[0]
+            self.assertEqual(r, 0, axis)               # ... is in the top row of the picture
+
+    def test_unturned_picture_has_x_up_y_left(self):
+        g = np.zeros((3, 4))
+        g[1, 3] = 1          # max x
+        g[2, 0] = 2          # max y
+        im = lf.to_display(g)
+        self.assertEqual(tuple(np.argwhere(im == 1)[0]), (0, 1))
+        self.assertEqual(np.argwhere(im == 2)[0][1], 0)
+
+
+def dump(obj, path):
+    with open(path, "w") as f:
+        json.dump(obj, f)
+
+
+def read(path):
+    with open(path) as f:
+        return json.load(f)
+
+
+def rot_x(deg):
+    a = np.radians(deg)
+    return np.array([[1, 0, 0], [0, np.cos(a), -np.sin(a)], [0, np.sin(a), np.cos(a)]])
+
+
+@unittest.skipUnless(HAS_CV2, "needs cv2")
+class OverlayToolTest(unittest.TestCase):
+    """The whole tool on a made-up capture: table + one box, a hole in the camera's depth over the box."""
+
+    def test_runs_on_a_saved_capture_and_leaves_it_unchanged(self):
+        import cv2
+
+        from grasp import lidar_calib as lc
+        from grasp import sheet_frame
+        from grasp.tools import lidar_overlay
+
+        T_bc = np.array(read(os.path.join(REPO, "grasp", "config", "T_base_cam.json"))["T_base_cam"])
+        K = np.array([[615.0, 0, 320], [0, 615.0, 240], [0, 0, 1]])
+        poly = sheet_frame.polygon_on_table(K, T_bc, 0.0)
+        bx, by = poly.mean(0)
+        box = (bx - 0.05, bx + 0.05, by - 0.05, by + 0.05, 0.08)
+
+        # camera depth: each pixel's ray cut with the box top, else the table (sides are not seen from above)
+        u, v = np.meshgrid(np.arange(640), np.arange(480))
+        rays = np.linalg.inv(K) @ np.stack([u.ravel(), v.ravel(), np.ones(u.size)])
+        d = T_bc[:3, :3] @ rays
+        t = T_bc[:3, 3:4]
+        s_top = (box[4] - t[2]) / d[2]
+        top = t + d * s_top
+        on_box = (top[0] > box[0]) & (top[0] < box[1]) & (top[1] > box[2]) & (top[1] < box[3])
+        depth = np.where(on_box, s_top, (0.0 - t[2]) / d[2]).reshape(480, 640).astype(np.float32)
+        hole = on_box.reshape(480, 640) & (v < np.median(v[on_box.reshape(480, 640)]))
+        depth[hole] = 0                                   # the camera misses half the box top
+
+        # LiDAR: table + box top + box sides in base, then into a LiDAR frame looking down from (0.5, -0.65, 0.45)
+        g = np.arange(-0.6, 0.6, 0.01)
+        X, Y = np.meshgrid(bx + g, by + g)
+        tab = np.stack([X.ravel(), Y.ravel(), np.zeros(X.size)], 1)
+        tab = tab[~((tab[:, 0] > box[0]) & (tab[:, 0] < box[1]) & (tab[:, 1] > box[2]) & (tab[:, 1] < box[3]))]
+        q = np.arange(0.0, 0.1, 0.01) + 0.005
+        bt = np.stack(np.meshgrid(box[0] + q, box[2] + q), -1).reshape(-1, 2)
+        bt = np.column_stack([bt, np.full(len(bt), box[4])])
+        hz = np.arange(0.01, box[4], 0.01)
+        side = np.array([[box[0] + qq, box[2], z] for qq in q for z in hz])
+        pts_b = np.vstack([tab, bt, side])
+        inten = np.r_[np.full(len(tab), 10.0), np.full(len(bt) + len(side), 50.0)]
+        T_bl = lc.rt(rot_x(180.0), [0.5, -0.65, 0.45])
+        L = lc.apply(np.linalg.inv(T_bl), pts_b)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            src, out = os.path.join(tmp, "cap"), os.path.join(tmp, "view")
+            os.makedirs(src)
+            cv2.imwrite(os.path.join(src, "color.png"), np.full((480, 640, 3), 128, np.uint8))
+            np.save(os.path.join(src, "depth.npy"), depth)
+            dump({"K": K.tolist()}, os.path.join(src, "intrinsics.json"))
+            dump({"T_base_cam": T_bc.tolist(), "camera_frames": 1}, os.path.join(src, "meta.json"))
+            np.savez(os.path.join(src, "lidar.npz"), points=L.astype(np.float32), intensity=inten.astype(np.float32))
+            calib = os.path.join(tmp, "calib.json")
+            dump({"T_base_lidar": T_bl.tolist()}, calib)
+            before = sorted(os.listdir(src))
+
+            rc = lidar_overlay.main(["--cap", src, "--out", out, "--calib", calib])
+
+            self.assertEqual(rc, 0)
+            self.assertEqual(sorted(os.listdir(src)), before)
+            for f in ("overlay.png", "topdown.png", "fused.npz", "summary.json"):
+                self.assertTrue(os.path.isfile(os.path.join(out, f)), f)
+            s = read(os.path.join(out, "summary.json"))
+            self.assertLess(s["agree_median_mm"], 3.0)
+            self.assertGreater(s["lidar_fills_of_holes_pct"], 90.0)
+            self.assertGreater(s["raised_filled_by_lidar_cells"], 10)
+            self.assertGreater(s["intensity_raised_median"], s["intensity_table_median"])
+            self.assertLess(s["table_tilt_deg"], 0.1)
+
+
+if __name__ == "__main__":
+    unittest.main()
