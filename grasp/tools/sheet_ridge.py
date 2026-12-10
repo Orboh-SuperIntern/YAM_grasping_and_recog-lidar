@@ -49,12 +49,36 @@ STALE = ("object.npy", "pick.json", "grasps_cam.npz", "plan.json", "floor_plane.
 MAX_RIDGES = 6        # ridges tried in score order until one has grasps that pass the checks
 
 
-def capture_into(d: str, lidar: bool, serial: str | None) -> int:
-    """A new capture into folder d: camera (one frame, no hole filling) + LiDAR snapshot, or the camera alone."""
+MIN_KEPT = 0.6        # median capture: retake when fewer depth pixels than this are steady (12-10 19:11: 20 % kept
+MEDIAN_TRIES = 3      # on a still tarp → "no fold"; the next two pictures kept 96 % and found the fold)
+
+
+def median_kept(d: str) -> float | None:
+    """The fraction of depth pixels the median capture kept (meta.json camera_stats), or None."""
+    try:
+        with open(os.path.join(d, "meta.json")) as f:
+            return float((json.load(f).get("camera_stats") or {})["kept"])
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+def capture_into(d: str, lidar: bool, serial: str | None, frames: int = 15) -> int:
+    """A new capture into folder d: camera (per-pixel median of `frames` depth frames, flickering pixels dropped,
+    no hole filling; frames 1 = one temporally filtered frame) + LiDAR snapshot, or the camera alone (one frame).
+    12-10 19:07-19:08: three single-frame pictures of the same still tarp (no pixel changed by > 40) gave a 9.3 cm
+    fold 69 mm wide at the tips once (pinchable, at the 70 mm limit) and a 5.4 cm mound twice: the dry check passed
+    and the --go runs right after found no fold."""
     if lidar:
         from grasp.tools.lidar_calib import cmd_capture
-        return cmd_capture(argparse.Namespace(out=d, seconds=1.0, no_imu=True, tries=3, serial=serial,
-                                              min_valid=0.93, frames=1))
+        for k in range(MEDIAN_TRIES if frames > 1 else 1):
+            rc = cmd_capture(argparse.Namespace(out=d, seconds=1.0, no_imu=True, tries=3, serial=serial,
+                                                min_valid=0.93, frames=frames))
+            kept = median_kept(d)
+            if rc or kept is None or kept >= MIN_KEPT:
+                return rc
+            print(f"[sheet-ridge] the camera kept only {kept:.0%} of the depth (flickering; want {MIN_KEPT:.0%}): "
+                  f"picture {k + 1}/{MEDIAN_TRIES}, taking it again", flush=True)
+        return rc
     from grasp.capture import capture, save_capture
     serial = serial or os.environ.get("GRASP_CAMERA_SERIAL")
     color, depth, K, intr = capture(**({"serial": serial} if serial else {}), hole_fill=False)
@@ -184,9 +208,10 @@ def pictures(d: str, color, K, T_bc, view, H, good, bad, chosen, drop, cables=No
     cv2.imwrite(os.path.join(d, "ridge_snap.jpg"), vis)
 
 
-def first_touchable(spots: list, view, bad: list, max_try: int = 12):
-    """The first flat spot the arm can touch straight down (grasp/touch_grasp.plan_touch, jaw line across the pull
-    first, then the others) or None; the others tried go to `bad` with why."""
+def first_touchable(spots: list, view, bad: list, flat: bool, max_try: int = 12):
+    """The first spot the arm can touch straight down (grasp/touch_grasp.plan_touch) or None; the others tried go to
+    `bad` with why. A fold: its jaw line (both flips), tilted about the jaw axis if needed, as touch_plan.py; a flat
+    spot: straight down, the jaw line across the pull first, then the others."""
     from grasp import arm as armcfg
     from grasp import contact
     from grasp import touch_grasp as tg
@@ -197,12 +222,14 @@ def first_touchable(spots: list, view, bad: list, max_try: int = 12):
     ik, q_rest, boxes = YamIK(), np.radians(armcfg.rest_deg()), armcfg.keepout_boxes()
     for r in spots[:max_try]:
         y = r.yaw_deg
-        p, _ = tg.plan_touch(ik, r.xy, (y, y + 180.0, y + 90.0, y + 270.0), n, d, cfg, h_pre=tg.pre_height(r.height, cfg),
-                             q_rest=q_rest, boxes=boxes)
+        yaws = (y, y + 180.0, y + 90.0, y + 270.0) if flat else (y, y + 180.0)
+        p, _ = tg.plan_touch(ik, r.xy, yaws, n, d, cfg, h_pre=tg.pre_height(r.height, cfg), q_rest=q_rest, boxes=boxes,
+                             tilts=(0.0,) if flat else tg.TILTS)
         if p is not None:
-            r.across = np.array([np.cos(np.radians(p["yaw"])), np.sin(np.radians(p["yaw"]))])
+            if flat:
+                r.across = np.array([np.cos(np.radians(p["yaw"])), np.sin(np.radians(p["yaw"]))])
             return r
-        r.veto = "flat: the arm can't touch straight down here"
+        r.veto = ("flat: " if flat else "") + "the arm can't touch straight down here"
         bad.append(r)
     return None
 
@@ -231,16 +258,22 @@ def main(argv=None) -> int:
     ap.add_argument("--pull-max", type=float, default=0.40)
     ap.add_argument("--exclude-xy", default="", help="'x,y;x,y' base [m]: spots where a grasp already failed")
     ap.add_argument("--exclude-r", type=float, default=0.08)
+    ap.add_argument("--frames", type=int, default=15,
+                    help="camera depth = per-pixel median of this many frames, flickering pixels dropped (1 = a single "
+                         "frame, as before 12-10 19:10)")
     ap.add_argument("--capture-to", default=None, help="only capture (camera + LiDAR unless --lidar off) into this new "
                     "folder and stop (grasp/tools/station_clear.py: one picture for the objects and the sheet)")
     ap.add_argument("--nothing-under", action="store_true",
                     help="the operator checked that nothing is under the sheet: allow pinching tall folds high up "
                          "(off by default; leave it off when the sheet may lie over clutter)")
+    ap.add_argument("--touch", action="store_true",
+                    help="for the touch grasp (station_clear.py --touch): keep the first pinchable fold the arm can "
+                         "touch straight down (grasp/touch_grasp.py), instead of checking grasp/plan.py's poses")
     ap.add_argument("--flat", action="store_true",
                     help="touch grasps only: no fold → a spot where the tarp lies flat (grasp/sheet_flat.py)")
     a = ap.parse_args(argv)
     if a.capture_to:
-        rc = capture_into(a.capture_to, a.lidar != "off", a.serial)
+        rc = capture_into(a.capture_to, a.lidar != "off", a.serial, a.frames)
         print(f"[sheet-ridge] captured into {a.capture_to} (rc {rc})", flush=True)
         return rc
     import cv2
@@ -259,7 +292,7 @@ def main(argv=None) -> int:
 
     d = a.cap or os.path.join(RUNS, f"cap_ridge_{time.strftime('%Y%m%d_%H%M%S')}")
     if not a.cap:
-        rc = capture_into(d, a.lidar != "off", a.serial)
+        rc = capture_into(d, a.lidar != "off", a.serial, a.frames)
         if rc:
             return rc
     for stale in STALE:
@@ -313,7 +346,11 @@ def main(argv=None) -> int:
 
     Cb = view.Cb
     chosen, G, S = None, None, None
-    for r in good[:MAX_RIDGES]:
+    if a.touch:  # 12-10 19:14: plan.py's jaw-clearance check on its tilted poses flipped with a few mm of depth
+        chosen = first_touchable(good[:MAX_RIDGES], view, bad, flat=False)
+        if chosen is not None:
+            G, S = np.zeros((0, 4, 4)), np.zeros(0)
+    for r in ([] if a.touch else good[:MAX_RIDGES]):
         Tb, Sb = sr.grasp_poses(r, view.n_t, view.d_t, grip.TIP, corners=tip_corners)
         near = Cb[np.linalg.norm(Cb[:, :2] - r.xy, axis=1) < 0.12]
         ok = check_poses(Tb, near, view.n_t, view.d_t, a.jaw_clear)
@@ -327,7 +364,7 @@ def main(argv=None) -> int:
         from grasp.sheet_flat import flat_spots
         spots = flat_spots(H, view.lo, view.cell, sheet, reach & view.area, pull, parse_xy_list(a.exclude_xy),
                            a.exclude_r, foreign)
-        chosen = first_touchable(spots, view, bad)
+        chosen = first_touchable(spots, view, bad, flat=True)
         if chosen is not None:
             flat, G, S = True, np.zeros((0, 4, 4)), np.zeros(0)
             print(f"[sheet-ridge] --flat: no fold passes → tarp lying flat at {np.round(chosen.xy, 3).tolist()} "

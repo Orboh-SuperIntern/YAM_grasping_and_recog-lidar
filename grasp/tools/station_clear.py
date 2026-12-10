@@ -308,6 +308,8 @@ def main(argv=None) -> int:
                          "--pull", pull, f"--exclude-xy={xy_list(sheet_fails + unreachable)}"]
                 if a.nothing_under:
                     ridge.append("--nothing-under")
+                if a.touch:
+                    ridge.append("--touch")
                 if a.flat_pinch:
                     ridge.append("--flat")
                 src, _ = run(ridge, env, log)
