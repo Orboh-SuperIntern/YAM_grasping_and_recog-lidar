@@ -70,6 +70,10 @@ class TouchConfig:
     backstop_mm: float = 20.0   # never command the lowest corner below table − this [mm]
     start_above_mm: float = 30.0  # the descent starts with the lowest corner this high [mm]
     retreat_mm: float = 30.0    # back up this far after any stop that is not a touch [mm]
+    grip_s: float = 2.5         # the pinch: close this slowly, keeping the press [s]
+    hold_min: float = 0.0055    # the gripper's settled reading (normalised) above this = tarp between the jaws.
+                                # 12-10 S3 step 4: empty 0.0041 ± 0.0001, 1-4 layers 0.0070-0.0078, 8 layers
+                                # 0.012-0.015; real pinches 0.0090, 0.0092 (both held). Its stall flag says nothing.
     kp: list = field(default_factory=list)  # gains the thresholds were measured with ([] = not checked)
     kd: list = field(default_factory=list)
     measured: str = ""          # where the numbers come from ("" = defaults, not yet measured on the arm)

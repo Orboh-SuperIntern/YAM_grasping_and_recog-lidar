@@ -9,10 +9,20 @@ Before anything moves, every segment is checked: joint limits, the arm above the
 --floor-clear only next to the grasp / place), and the keep-out boxes (GRASP_KEEPOUT_BOXES). If the gripper closes
 all the way (nothing between the jaws) the object is reported as missed and the arm goes back to rest without placing.
 
-Exit codes: 0 = done (placed, or lifted with --no-place), 3 = error / blocked / aborted, 4 = missed (empty grasp).
+Touch plans (plan.json "mode": "touch", grasp/tools/touch_plan.py; grasp/touch_grasp.py, 2026-12-10 Sun) replace
+pregrasp → grasp → close with the touch grasp: from the pregrasp the fingertips go straight down slowly, watched
+(grasp/contact.py), until the table under the tarp pushes back; then a light press, a slow close keeping the press, and
+the gripper's settled reading says whether tarp is held (grasp/config/contact.json hold_min). A stop that is not the
+table (something solid under the tarp, the table not where it was touched, no table, the force cap) retreats and
+goes back to rest without closing. A touch plan never runs blind: the plan's mode decides, not a flag; with --go it
+needs the touch-calibrated table plane and a contact.json measured on this arm.
+
+Exit codes: 0 = done (placed, or lifted with --no-place), 3 = error / blocked / aborted, 4 = missed (empty grasp),
+5 = touch refused (the descent stopped on something that is not the table, or found none: <cap_dir>/touch.json).
 
     python grasp/run_grasp.py grasp/runs/cap_xxx                 # dry run (checks only)
     python grasp/run_grasp.py grasp/runs/cap_xxx --go            # moves the arm
+    python grasp/run_grasp.py grasp/runs/cap_xxx --fake --fake-grip 0.009   # a touch plan on a virtual table
 Stop: Ctrl-C, or touch ~/grasp_runs/STOP (the current move stops and the arm holds).
 """
 from __future__ import annotations
@@ -27,6 +37,7 @@ import numpy as np
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 from grasp import arm as armcfg  # noqa: E402
+from grasp import contact  # noqa: E402
 from grasp import gripper as grip  # noqa: E402
 from grasp.plan import arm_points, in_keepout  # noqa: E402
 from ik.yam_ik import YamIK  # noqa: E402
@@ -68,15 +79,32 @@ def main(argv=None) -> int:
     ap.add_argument("--channel", default=None, help="CAN channel (default GRASP_CAN_CHANNEL or can0)")
     ap.add_argument("--sim", action="store_true", help="run against i2rt's MuJoCo SimRobot instead of the real arm")
     ap.add_argument("--no-record", action="store_true", help="do not record cameras / motor log (grasp/recorder.py)")
+    ap.add_argument("--fake", action="store_true", help="run against grasp/fake_robot.py: a virtual table, no motors")
+    ap.add_argument("--fake-floor", type=float, default=0.0, help="--fake: the surface under the fingertips [m above the table]")
+    ap.add_argument("--fake-grip", type=float, default=0.0, help="--fake: the gripper's reading when closed (tarp ~0.009)")
     a = ap.parse_args(argv)
+    if a.fake and (a.go or a.sim):
+        raise SystemExit("[run] --fake excludes --go and --sim")
 
-    plan = json.load(open(os.path.join(a.cap_dir, "plan.json")))
+    with open(os.path.join(a.cap_dir, "plan.json")) as f:
+        plan = json.load(f)
     ik = YamIK()
     boxes = armcfg.keepout_boxes()
     fl = plan.get("floor") or {"n": [0, 0, 1], "d": -float(os.environ.get("GRASP_FLOOR_Z", "0"))}
     n_b, d_b = np.array(fl["n"]), float(fl["d"])
     rad = lambda k: np.deg2rad(plan[k])  # noqa: E731
     q_rest = np.deg2rad(armcfg.rest_deg())
+    touch = plan.get("mode") == "touch"
+    cfg = contact.load_config() if touch else None
+    if touch:
+        why = touch_refusal(plan, cfg, a.go)
+        if why:
+            print(f"[run] Blocked: {why}")
+            return 3
+        print(f"[run] touch plan: watched descent from the pregrasp ({plan['touch']['h_pre_m'] * 1000:.0f} mm above the "
+              f"table, plane from {plan['touch']['plane']}) at {cfg.speed * 1000:.0f} mm/s, press {cfg.press_mm:.0f} mm, "
+              f"pinch over {cfg.grip_s:.1f} s, held if the gripper reads > {cfg.hold_min}; thresholds "
+              f"{'measured: ' + cfg.measured if cfg.measured else 'DEFAULTS (not measured on the arm)'}", flush=True)
     place = not a.no_place and "q_place_deg" in plan
     if not a.no_place and not place:
         print("[run] plan.json has no place pose (grasp/tools/plan_place.py): the object will be lifted and brought back")
@@ -106,16 +134,26 @@ def main(argv=None) -> int:
                 c.stop()
             raise
         q_start = arm.q()
+    elif a.fake:
+        from grasp.fake_robot import FakeTableRobot
+        from grasp.yam_robot import YamArm
+        q_start = np.deg2rad(armcfg.parse_q(a.start) or armcfg.rest_deg())
+        arm = YamArm(FakeTableRobot(ik, q_start, n_b, d_b, floor_h=a.fake_floor, grip_closed=a.fake_grip), sim=True)
+        arm.realtime = False
     else:
         q_start = np.deg2rad(armcfg.parse_q(a.start) or armcfg.rest_deg())
 
     # (name, q, speed, min height of the arm along the segment)
     T, N = a.transit_dps, a.near_dps
     steps = [("start→above", rad("q_above_deg"), T, a.arm_clear),
-             ("above→pregrasp", rad("q_pre_deg"), N, a.floor_clear),
-             ("pregrasp→grasp", rad("q_grasp_deg"), N, a.floor_clear),
-             ("CLOSE", None, None, None),
-             ("grasp→lift", rad("q_lift_deg"), N, a.floor_clear)]
+             ("above→pregrasp", rad("q_pre_deg"), N, a.floor_clear)]
+    if touch:  # the fingertips go below the table plane by design (press, backstop): checked by the descent path
+        h_end = -cfg.backstop_mm / 1000 - 0.002
+        steps += [("TOUCH", None, None, None), ("grasp→lift", rad("q_lift_deg"), N, h_end)]
+    else:
+        steps += [("pregrasp→grasp", rad("q_grasp_deg"), N, a.floor_clear),
+                  ("CLOSE", None, None, None),
+                  ("grasp→lift", rad("q_lift_deg"), N, a.floor_clear)]
     if place:
         steps += [("lift→carry", rad("q_carry_deg"), T, a.arm_clear),
                   ("carry→place", rad("q_place_deg"), N, a.floor_clear),
@@ -129,6 +167,16 @@ def main(argv=None) -> int:
     q = q_start
     try:
         for name, qt, _, h in steps:
+            if name == "TOUCH":
+                try:
+                    path = contact.descend_path(ik, q, n_b, d_b, -cfg.backstop_mm / 1000, cfg.speed, cfg.ramp_s)
+                except ValueError as e:
+                    raise Blocked(f"[run] Blocked: the touch descent: {e}")
+                check_segment(ik, q, path.Q[-1], n_b, d_b, -cfg.backstop_mm / 1000 - 0.002, boxes, "touch descent")
+                print(f"[run] touch descent: {len(path.Q) / contact.RATE_HZ:.1f} s, fingertips {path.h[0] * 1000:.0f} → "
+                      f"{path.h[-1] * 1000:.0f} mm (the backstop)")
+                q = rad("q_grasp_deg")
+                continue
             if qt is None:
                 continue
             check_segment(ik, q, qt, n_b, d_b, h, boxes, name)
@@ -138,7 +186,7 @@ def main(argv=None) -> int:
         for c in cams:
             c.stop()
         if arm is not None:
-            shutdown(arm, q_rest, sim=a.sim)
+            shutdown(arm, q_rest, sim=a.sim or a.fake)
         return 3
     print(f"[run] check ok: {sum(s[1] is not None for s in steps)} segments clear the table / limits / keep-out boxes")
     if arm is None:
@@ -151,14 +199,30 @@ def main(argv=None) -> int:
         return 0
 
     from grasp.yam_robot import MotionAborted
+    if touch:
+        why = contact.check_gains(cfg, arm.gains())
+        if why:
+            print(f"[run] Blocked: {why}")
+            for c in cams:
+                c.stop()
+            shutdown(arm, q_rest, sim=a.sim or a.fake)
+            return 3
     if rec_dir is not None:
         arm.start_mcap()
     t0 = time.time()
     rc = 0
     g_hold = None
+    touch_res = None
     try:
         arm.set_gripper(grip.OPEN, a.gripper_s, "open")
         for name, qt, spd, _ in steps:
+            if name == "TOUCH":
+                touch_res = touch_step(arm, ik, plan, cfg, n_b, d_b, a.cap_dir, rec_dir, rad, q_rest, T, N)
+                rc = touch_res["rc"]
+                if rc:
+                    break
+                g_hold = touch_res["grip"]
+                continue
             if name == "CLOSE":
                 g = arm.set_gripper(grip.CLOSE, a.gripper_s, "close")
                 time.sleep(a.hold_s)
@@ -194,17 +258,85 @@ def main(argv=None) -> int:
                     c.stop()
                 n_cmd = arm.save_commands(os.path.join(rec_dir, "commands.npz"))
                 mcap = arm.stop_mcap(rec_dir)
-                result = {0: "placed" if place else "lifted", 4: "missed"}.get(rc, "error")
+                result = {0: "placed" if place else "lifted", 4: "missed",
+                          5: f"touch {touch_res['kind'] if touch_res else ''}"}.get(rc, "error")
                 recorder.write_meta(a.cap_dir, rec_dir, plan, result, t0, time.time(), {
                     "gripper_holding": g_hold, "command_samples": n_cmd, "mcap": mcap,
+                    "touch": {k: v for k, v in (touch_res or {}).items() if k != "rc"} or None,
                     "cameras": {c.name: {"frames": c.n, "error": c.error} for c in cams}})
                 print(f"[run] recorded {rec_dir}: " + ", ".join(f"{c.name} {c.n} frames" + (f" ({c.error})" if c.error else "")
                                                              for c in cams) + f", {n_cmd} command samples"
                       + (", robot.mcap" if mcap else ""), flush=True)
             except Exception as e:  # noqa: BLE001  never let logging block the safe shutdown
                 print(f"[run] recording failed: {e}", flush=True)
-        shutdown(arm, q_rest, sim=a.sim)
+        shutdown(arm, q_rest, sim=a.sim or a.fake)
     return rc
+
+
+def touch_refusal(plan: dict, cfg, go: bool) -> str | None:
+    """Why a touch plan must not run (None = it may). With --go it needs the touched table plane and thresholds
+    measured on this arm; a dry run / --fake only warns."""
+    t = plan.get("touch") or {}
+    if not t:
+        return "plan.json says mode touch but has no touch section (grasp/tools/touch_plan.py)"
+    if go and t.get("plane") != "touch":
+        return (f"the touch plan uses the table plane from {t.get('plane')}; with --go it needs the touched one "
+                "(grasp/tools/touch_test.py touch --save-plane), the camera's can be off by about 5 mm")
+    if go and not cfg.measured:
+        return "grasp/config/contact.json was not measured on this arm (grasp/tools/touch_test.py free --save-config)"
+    if abs(t.get("backstop_mm", cfg.backstop_mm) - cfg.backstop_mm) > 1e-6 or \
+            abs(t.get("press_mm", cfg.press_mm) - cfg.press_mm) > 1e-6:
+        return "contact.json changed since the plan was made (press / backstop): plan again"
+    return None
+
+
+def touch_step(arm, ik, plan, cfg, n_b, d_b, cap_dir, rec_dir, rad, q_rest, T, N) -> dict:
+    """The touch grasp from the pregrasp: touch_down → pinch → hold check. Returns {"rc": 0 held / 4 missed /
+    5 refused / 3 blocked, "kind", "h_touch_mm", "grip", "held"} and writes it to <cap_dir>/touch.json (the descent's
+    per-tick log to touch_descent.npz next to the recording)."""
+    from grasp import touch_grasp
+    out = {"rc": 0, "kind": None, "h_touch_mm": None, "grip": None, "held": None, "t": time.strftime("%Y-%m-%d %H:%M:%S")}
+
+    def back(label):
+        arm.move_to(rad("q_pre_deg"), N, label=f"{label} → pre")
+        arm.move_to(rad("q_above_deg"), N, label="pre → above")
+        arm.move_to(q_rest, T, label="above → rest")
+
+    try:
+        try:
+            r = contact.touch_down(arm, ik, n_b, d_b, cfg, press=True)
+        except ValueError as e:  # the descent can't be followed from where the arm is (checked again before moving)
+            print(f"[run] Blocked: the touch descent: {e}")
+            out.update(rc=3, kind="blocked")
+            back("blocked")
+            return out
+        out.update(kind=r.kind, h_touch_mm=None if r.h_touch is None else round(r.h_touch * 1000, 2))
+        np.savez_compressed(os.path.join(rec_dir or cap_dir, "touch_descent.npz"),
+                            **{k: np.asarray(v) for k, v in r.log.items() if v is not None})
+        print(f"[run] touch: {r.kind}" + (f" at {r.h_touch * 1000:+.1f} mm" if r.h_touch is not None else ""), flush=True)
+        if not (r.kind == "touch" and r.pressed):
+            print({"high": "[run] something solid under the tarp: not pinched, back to rest",
+                   "low": "[run] the table is lower than where it was touched: not pinched, back to rest",
+                   "no_table": "[run] no table found down to the backstop: not pinched, back to rest",
+                   "cap": "[run] the force cap stopped the descent: not pinched, back to rest"}.get(
+                       r.kind, f"[run] {r.kind}: not pinched, back to rest"), flush=True)
+            out["rc"] = 5
+            back("touch")
+            return out
+        g, held = touch_grasp.pinch(arm, cfg)
+        out.update(grip=round(g, 5), held=bool(held))
+        if not held:
+            print(f"[run] the gripper closed to {g:.4f} (≤ {cfg.hold_min}): no tarp between the jaws — missed", flush=True)
+            arm.set_gripper(grip.OPEN, 0.8, "open")
+            arm.move_to(rad("q_lift_deg"), N, label="grasp→lift (empty)")
+            arm.move_to(q_rest, T, label="lift→rest")
+            out["rc"] = 4
+            return out
+        print(f"[run] holding tarp (gripper {g:.4f} > {cfg.hold_min})", flush=True)
+        return out
+    finally:
+        with open(os.path.join(cap_dir, "touch.json"), "w") as f:
+            json.dump(out, f, indent=1)
 
 
 def shutdown(arm, q_rest, sim: bool = False, tol_deg: float = 4.0) -> None:

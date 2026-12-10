@@ -33,7 +33,7 @@ import json
 import os
 import sys
 import time
-from dataclasses import asdict
+from dataclasses import asdict, replace
 
 import numpy as np
 
@@ -42,7 +42,7 @@ sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..",
 from grasp import arm as armcfg  # noqa: E402
 from grasp import contact  # noqa: E402
 from grasp import gripper as grip  # noqa: E402
-from grasp.run_grasp import Blocked, check_segment, shutdown  # noqa: E402
+from grasp.run_grasp import Blocked, shutdown  # noqa: E402
 from ik.yam_ik import YamIK  # noqa: E402
 
 MODES = ("free", "touch", "press", "pinch", "grip")
@@ -83,43 +83,17 @@ def spots(a, n, d) -> list:
 
 
 def plan_spot(ik, xy, n, d, a, cfg, h_start, h_end, q_rest, boxes):
-    """Joints for above → pre → start at xy (straight down) and a check that the descent path solves. The watched
-    descent starts at pre (12-10 18:25: a fast pre → start move hit a 58 mm scale given as 1 mm, about 20 N)."""
-    import pinocchio as pin
-    rng = np.random.default_rng(0)
-    seeds = [np.radians(armcfg.prefer_deg())] + [np.radians(s) for s in armcfg.ik_seeds_deg()] + \
-            [q_rest, (ik.lo + ik.hi) / 2] + [ik.random_q(rng) for _ in range(3)]
-    lo, hi = armcfg.ik_box_rad()
-
-    def solve(T, first=None):
-        for sd in ([first] if first is not None else []) + seeds:
-            q, ok, _, _ = ik.solve(pin.SE3(T[:3, :3].copy(), T[:3, 3].copy()), sd, max_iter=200)
-            if ok and ik.within_limits(q) and np.all(q >= lo) and np.all(q <= hi):
-                return q
-        return None
-
+    """Joints for above → pre at xy (straight down; grasp/touch_grasp.py plan_touch) and a check that the descent
+    path solves. The watched descent starts at pre, a.pre above the start height (12-10 18:25: a fast pre → start move
+    hit a 58 mm scale given as 1 mm, about 20 N)."""
+    from grasp import touch_grasp
     yaws = [float(a.yaw)] if a.yaw != "auto" else [float(y) for y in range(0, 360, 30)]
-    why = []
-    for yaw in yaws:
-        Ts = contact.touch_pose(xy, yaw, n, d, h_start)
-        qs = solve(Ts)
-        if qs is None:
-            why.append(f"{yaw:.0f}: start"); continue
-        Tp = Ts.copy(); Tp[:3, 3] -= a.pre * Ts[:3, 2]
-        Ta = Tp.copy(); Ta[2, 3] += a.above
-        qp, qa = solve(Tp, qs), solve(Ta, qs)
-        if qp is None or qa is None:
-            why.append(f"{yaw:.0f}: pre/above"); continue
-        try:
-            check_segment(ik, q_rest, qa, n, d, a.arm_clear, boxes, "rest→above")
-            check_segment(ik, qa, qp, n, d, a.floor_clear, boxes, "above→pre")
-            check_segment(ik, qp, qs, n, d, a.floor_clear, boxes, "pre→start")
-            path = contact.descend_path(ik, qp, n, d, h_end, cfg.speed, cfg.ramp_s)  # watched from pre on
-        except (Blocked, ValueError) as e:
-            why.append(f"{yaw:.0f}: {str(e).replace('[run] ', '')}"); continue
-        return {"xy": np.asarray(xy, float), "yaw": yaw, "q_above": qa, "q_pre": qp, "q_start": qs,
-                "path_s": len(path.Q) / contact.RATE_HZ}
-    raise Blocked(f"[touch] spot {np.round(xy, 3).tolist()}: no straight-down approach ({'; '.join(why[:6])})")
+    c = cfg if h_end <= -cfg.backstop_mm / 1000 + 1e-9 else replace(cfg, backstop_mm=-h_end * 1000)  # free air: above
+    p, why = touch_grasp.plan_touch(ik, xy, yaws, n, d, c, h_pre=h_start + a.pre, q_rest=q_rest, boxes=boxes,
+                                    above=a.above, lift=a.lift, arm_clear=a.arm_clear, floor_clear=a.floor_clear)
+    if p is None:
+        raise Blocked(f"[touch] spot {np.round(xy, 3).tolist()}: no straight-down approach ({'; '.join(why[:6])})")
+    return p
 
 
 def ask(a, msg: str) -> str:
@@ -255,7 +229,7 @@ def main(argv=None) -> int:
                 p = plan_spot(ik, xy, n, d, a, cfg, h_start, h_end, q_rest, boxes)
                 plans.append(p)
                 print(f"[touch] spot {np.round(p['xy'], 3).tolist()}: jaw line {p['yaw']:.0f} deg, descent {p['path_s']:.1f} s; "
-                      f"start " + " ".join(f"{v:+.1f}" for v in np.rad2deg(p["q_start"])), flush=True)
+                      f"pre " + " ".join(f"{v:+.1f}" for v in np.rad2deg(p["q_pre"])), flush=True)
         except Blocked as e:
             print(e)
             return 3

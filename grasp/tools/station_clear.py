@@ -18,6 +18,11 @@ every round starts from a fresh picture and decides only the next move.
     grasp/plan.py (the ridge grasps, no GraspGenX) → grasp/tools/plan_place.py --at=<--sheet-to> → run_grasp.py
   → the next picture judges a tarp pull (the sheet around the grasp did not change and no less sheet is in the frame =
     missed, as grasp/tools/sheet_loop.py); an object grasp is judged by run_grasp.py (exit 4 = closed on nothing)
+  --touch (plan step S5, 12-10 Sun): the tarp by touch instead (grasp/touch_grasp.py): grasp/tools/touch_plan.py in
+    place of grasp/plan.py, straight down at the fold until the table under the tarp pushes back, a light press, a
+    slow close; the gripper's reading says at once whether tarp is held (exit 4 = pinched nothing: the same fold is
+    tried again next round). Something solid under the tarp (touch "high") → that spot is skipped from then on; the
+    table not where it was touched, no table or the force cap → stop, a person checks (exit 2).
 
 Stops (exit code): 0 the station is clear (or the dry round was fine); 1 --max-fails failures in a row or
 --max-attempts moves used; 2 a person is needed (no fold to pinch: Sun's decision 12-10, stop and report, a person
@@ -26,6 +31,7 @@ reshapes the tarp; the sheet out of reach; the LiDAR failed with --lidar on); 3 
     PYTHONPATH=. $PY grasp/tools/station_clear.py                         # dry: one round, no motion
     PYTHONPATH=. $PY grasp/tools/station_clear.py --go                    # MOVES the arm
     PYTHONPATH=. $PY grasp/tools/station_clear.py --go --nothing-under    # the tarp has nothing under it
+    PYTHONPATH=. $PY grasp/tools/station_clear.py --tarp-only --touch     # dry: the tarp by touch
 Needs: the GraspGenX server for objects (README), the LiDAR snapshot server (grasp/tools/lidar_server.sh) unless
 --lidar off, GRASP_SHEET_SEG. Stop: Ctrl-C, or touch ~/grasp_runs/STOP (run_grasp.py also stops the current move).
 """
@@ -49,7 +55,7 @@ RUNS = os.path.join(REPO, "grasp", "runs")
 STOP_FILE = os.path.expanduser("~/grasp_runs/STOP")
 DONE, GAVE_UP, NEED_PERSON, ARM_ERROR = 0, 1, 2, 3
 RIDGE_NO_SHEET, RIDGE_NOT_IN_REACH, RIDGE_NO_FOLD, RIDGE_LIDAR_FAILED = 1, 2, 3, 4  # grasp/tools/sheet_ridge.py
-GRASP_MISSED = 4                                                                   # grasp/run_grasp.py
+GRASP_MISSED, TOUCH_REFUSED = 4, 5                                                 # grasp/run_grasp.py
 # objects: as run_pipeline.sh (GraspGenX, the other objects as obstacles); the tarp: the ridge grasps (sheet_ridge.py)
 # objects on a heaped tarp stand higher than on the table (--hmax); --band none: an object out of reach still blocks
 # the tarp (a person is called) instead of being overlooked; --exclude-r: objects this close to a bin are sorted
@@ -102,6 +108,26 @@ def next_action(n_objects: int, sheet_px: int, min_inside_px: int) -> str:
     return "sheet" if sheet_px >= min_inside_px else "clear"
 
 
+def touch_outcome(cap: str, rc: int) -> tuple[str, bool]:
+    """A touch grasp that did not hold (run_grasp.py exit 4 / 5): (what happened, stop for a person?). "high" =
+    something solid under the tarp: skip the spot; "low" / "no_table" / "cap" = the table is not where it was touched
+    or something unexpected: a person checks before the arm touches again."""
+    try:
+        with open(os.path.join(cap, "touch.json")) as f:
+            t = json.load(f)
+    except (OSError, ValueError):
+        t = {}
+    if rc == GRASP_MISSED:
+        return f"pinched nothing (gripper {t.get('grip')})", False
+    kind = t.get("kind")
+    if kind == "high":
+        return f"touch: something solid under the tarp ({t.get('h_touch_mm')} mm above the table): spot skipped", False
+    return {"low": "touch: the table is lower than where it was touched: check the table / grasp/config/table_touch.json",
+            "no_table": "touch: no table down to the backstop: check the table / grasp/config/table_touch.json",
+            "cap": "touch: the force cap stopped the descent: check what is under the gripper"}.get(
+                kind, f"touch: {kind}"), True
+
+
 def xy_list(pts) -> str:
     return ";".join(f"{x:.3f},{y:.3f}" for x, y in pts)
 
@@ -129,6 +155,9 @@ def main(argv=None) -> int:
     ap.add_argument("--judge-r", type=int, default=60, help="half size of the window around the grasp point [px]")
     ap.add_argument("--plan-tries", type=int, default=4, help="GraspGenX calls per object (samples differ)")
     ap.add_argument("--ridge-tries", type=int, default=4, help="tarp folds tried per picture when the arm can't reach one")
+    ap.add_argument("--touch", action="store_true",
+                    help="the tarp by touch (grasp/touch_grasp.py): straight down at the fold, the table found by "
+                         "touch, a light press, a slow close; the gripper says whether tarp is held")
     ap.add_argument("--run-args", default="", help="extra run_grasp.py arguments")
     a = ap.parse_args(argv)
 
@@ -172,7 +201,7 @@ def main(argv=None) -> int:
     rnd, streak, t_all = 0, 0, time.time()
     last = None   # the last tarp pull: {"mask", "uv", "xy", "inside"}
     print(f"[station] {'GO: the arm moves' if a.go else 'dry run: one round, no motion'}; tarp → {a.sheet_to}"
-          f"{' (nothing under it)' if a.nothing_under else ''}; "
+          f"{' (nothing under it)' if a.nothing_under else ''}{' by touch' if a.touch else ''}; "
           + ("objects NOT checked (--tarp-only)" if a.tarp_only else f"objects → bins {bins}") + f"; log {csv_path}",
           flush=True)
 
@@ -276,8 +305,11 @@ def main(argv=None) -> int:
                 if src != 0:
                     break
                 pick = json.load(open(os.path.join(cap, "pick.json")))["chosen"]
-                run([py, "grasp/plan.py", cap, f"--q={rest}", "--no-render", *SHEET_PLAN_ARGS.split()], env, log,
-                    show=False)
+                if a.touch:
+                    run([py, "grasp/tools/touch_plan.py", cap, f"--q={rest}"], env, log, show=False)
+                else:
+                    run([py, "grasp/plan.py", cap, f"--q={rest}", "--no-render", *SHEET_PLAN_ARGS.split()], env, log,
+                        show=False)
                 if os.path.exists(plan_p):
                     break
                 unreachable.append(tuple(pick["grasp_xyz_base"][:2]))
@@ -299,7 +331,8 @@ def main(argv=None) -> int:
             gxy = [round(float(v), 3) for v in json.load(open(plan_p)).get("tcp_base", pick["grasp_xyz_base"])[:2]]
             at = place_at(target, pick)
             place = [py, "grasp/tools/plan_place.py", cap, f"--at={at[0]:.4f},{at[1]:.4f}", *SHEET_PLACE_ARGS.split()]
-            empty_below = ["--empty-below", "0"]   # thin film: the gripper closes almost fully while holding it
+            # thin film: the gripper closes almost fully while holding it; a touch plan checks it with contact.json
+            empty_below = [] if a.touch else ["--empty-below", "0"]
 
         # 4. place: the bin / target, or a shorter move towards it if out of reach
         placed = False
@@ -342,6 +375,15 @@ def main(argv=None) -> int:
             st.progress()
             record(**base, grasp_xy=gxy, to_xy=to_xy, result="placed", seconds=round(time.time() - t0, 1))
         else:
+            if a.touch and rc in (GRASP_MISSED, TOUCH_REFUSED):
+                why, stop = touch_outcome(cap, rc)
+                if stop:
+                    record(**base, grasp_xy=gxy, to_xy=to_xy, result=why, seconds=round(time.time() - t0, 1))
+                    return finish(NEED_PERSON, why)
+                if rc == TOUCH_REFUSED:
+                    sheet_fails.append(tuple(gxy))  # something solid under the tarp there: skip the spot from now on
+                fail(gxy, why)
+                continue
             last = {"mask": mask, "uv": pick["grasp_uv"], "xy": gxy, "inside": n_in}
             record(**base, grasp_xy=gxy, to_xy=to_xy, result="pulled", seconds=round(time.time() - t0, 1))
 
