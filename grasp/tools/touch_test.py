@@ -10,7 +10,8 @@ Modes (one per check of the plan, S3):
   touch  touches on bare table spots (camera plane, wide band ±25 mm, no press): the touch heights, and with
          --save-plane and >= 3 spots the touched table plane → grasp/config/table_touch.json.
   press  touch then press --press-mm on a kitchen scale (jaws closed; --surface-mm = the scale's height) and hold
-         --hold-s; type the grams it shows: force vs lag (and the sign of the press).
+         --hold-s; type the grams it shows: force vs lag (and the sign of the press). The arm first waits straight
+         above the spot (fingertips about 7 cm above the scale) so the scale can be slid under them.
   pinch  touch, press, close slowly (--grip-s, keeping the press), lift 10 cm; you type whether the tarp is held.
   grip   no arm motion: hold tarp layers between the jaws, the gripper closes slowly; its final position, effort and
          stall (velocity → 0 with effort > 0.3 Nm) per layer count.
@@ -294,6 +295,12 @@ def main(argv=None) -> int:
                 arm.set_gripper(grip.CLOSE if jaws == "closed" else grip.OPEN, 0.8, jaws)
                 arm.move_to(p["q_above"], T if k_att == 1 or i == 0 else N, label="→ above")
                 arm.move_to(p["q_pre"], N, label="above → pre")
+                if a.mode == "press" and ask(a, "[touch] press: the fingertips are straight above the spot now. Slide the "
+                                                "scale so its plate's centre is right under them, hands away; Enter to "
+                                                "come down, q + Enter to end").lower().startswith("q"):
+                    arm.move_to(p["q_above"], N, label="pre → above")
+                    done = True
+                    break
                 arm.move_to(p["q_start"], N, label="pre → start")
                 r = contact.touch_down(arm, ik, n, d, cfg, h_end=h_end, press=a.mode in ("press", "pinch"))
                 row = {"attempt": k_att, "x": p["xy"][0], "y": p["xy"][1], "yaw": p["yaw"], "kind": r.kind,
