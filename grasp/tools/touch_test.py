@@ -3,7 +3,7 @@
 every move; a person at the e-stop). Without --go it only plans and checks; --fake runs against a virtual table.
 
 Modes (one per check of the plan, S3):
-  free   descents in free air (fingertips 7 → 3 cm above the table): nothing may trigger. Reports the touch rule's
+  free   descents in free air (fingertips 11 → 3 cm above the table): nothing may trigger. Reports the touch rule's
          margin (the longest stall streak vs hold_ticks, replayed) and the lag noise. --save-config writes the arm's
          gains to grasp/config/contact.json (needs >= 3 descents that ended without a stop and a margin of half
          hold_ticks).
@@ -83,7 +83,8 @@ def spots(a, n, d) -> list:
 
 
 def plan_spot(ik, xy, n, d, a, cfg, h_start, h_end, q_rest, boxes):
-    """Joints for above → pre → start at xy (straight down) and a check that the descent path solves."""
+    """Joints for above → pre → start at xy (straight down) and a check that the descent path solves. The watched
+    descent starts at pre (12-10 18:25: a fast pre → start move hit a 58 mm scale given as 1 mm, about 20 N)."""
     import pinocchio as pin
     rng = np.random.default_rng(0)
     seeds = [np.radians(armcfg.prefer_deg())] + [np.radians(s) for s in armcfg.ik_seeds_deg()] + \
@@ -113,7 +114,7 @@ def plan_spot(ik, xy, n, d, a, cfg, h_start, h_end, q_rest, boxes):
             check_segment(ik, q_rest, qa, n, d, a.arm_clear, boxes, "rest→above")
             check_segment(ik, qa, qp, n, d, a.floor_clear, boxes, "above→pre")
             check_segment(ik, qp, qs, n, d, a.floor_clear, boxes, "pre→start")
-            path = contact.descend_path(ik, qs, n, d, h_end, cfg.speed, cfg.ramp_s)
+            path = contact.descend_path(ik, qp, n, d, h_end, cfg.speed, cfg.ramp_s)  # watched from pre on
         except (Blocked, ValueError) as e:
             why.append(f"{yaw:.0f}: {str(e).replace('[run] ', '')}"); continue
         return {"xy": np.asarray(xy, float), "yaw": yaw, "q_above": qa, "q_pre": qp, "q_start": qs,
@@ -243,7 +244,7 @@ def main(argv=None) -> int:
     h_end = 0.03 if a.mode == "free" else -cfg.backstop_mm / 1000  # past the table: met at cruise speed
     jaws = a.jaws or ("closed" if a.mode in ("free", "press") else "open")
     print(f"[touch] {a.mode}: table plane from {src} (n={np.round(n, 4).tolist()}, d={d:+.4f}); descent "
-          f"{h_start * 1000:.0f} → {h_end * 1000:.0f} mm at {cfg.speed * 1000:.0f} mm/s, jaws {jaws}; thresholds "
+          f"{(h_start + a.pre) * 1000:.0f} → {h_end * 1000:.0f} mm at {cfg.speed * 1000:.0f} mm/s, jaws {jaws}; thresholds "
           f"{'measured: ' + cfg.measured if cfg.measured else 'DEFAULTS (not yet measured on the arm)'}", flush=True)
 
     plans = []
@@ -301,7 +302,7 @@ def main(argv=None) -> int:
                     arm.move_to(p["q_above"], N, label="pre → above")
                     done = True
                     break
-                arm.move_to(p["q_start"], N, label="pre → start")
+                # no fast move below pre: the watched descent starts here (a surface taller than given is met slowly)
                 r = contact.touch_down(arm, ik, n, d, cfg, h_end=h_end, press=a.mode in ("press", "pinch"))
                 row = {"attempt": k_att, "x": p["xy"][0], "y": p["xy"][1], "yaw": p["yaw"], "kind": r.kind,
                        "h_touch_mm": None if r.h_touch is None else r.h_touch * 1000, **lag_stats(r.log, cfg)}
