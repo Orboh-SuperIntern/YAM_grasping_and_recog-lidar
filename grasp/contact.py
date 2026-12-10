@@ -1,9 +1,14 @@
 """Touch-down for the YAM: go straight down slowly until the table pushes back, then press lightly (Sun, 2026-12-10).
 
 Why the position lag is the touch signal: i2rt runs a PD loop in each motor (MIT mode: effort ≈ feedforward +
-kp·error − kd·velocity), so the measured torque says nothing the position error does not. The arm is soft at the
-fingertips (about 5.9 mm per newton in z, mostly J4 with kp 10), so a blocked arm shows as its fingertips falling
-behind their command. Loose tarp pushes back far less than that; the table under it does not.
+kp·error − kd·velocity), so the measured torque says nothing the position error does not: a blocked arm shows as
+its fingertips falling behind their command. Loose tarp pushes back far less than the table under it does.
+Measured 12-10 18:16 (Sun pushed the held fingertips 94 mm down by hand above (0.10, −0.25), straight-down gripper;
+press_20261210_181548/robot.mcap): the motor torques match kp × joint error through the arm's Jacobian (fit within
+0.3 Nm); straight down the fingertips are stiff, 0.77 N/mm (1.3 mm/N, J2/J3 at kp 80; J4 hardly loads with a vertical
+force), up to 72 N at 94 mm. Friction holds the arm anywhere within about ±8.5 mm (±6 N) of its command: 8.5 mm above
+it before the push, 8.4 mm below after. (16:28, tilted 45°, it was about 5.9 mm/N, mostly J4 at kp 10.)
+So, straight down: a press of 8 mm is about 6 N, the cap about 11 N, the backstop about 15 N, each ±6 N friction.
 
 Rules (thresholds in grasp/config/contact.json, measured in the touch test, grasp/tools/touch_test.py):
 - the descent runs at a steady speed (precomputed IK path, one row per 10 ms tick, grasp/yam_robot.py stream()).
@@ -59,7 +64,7 @@ class TouchConfig:
     cruise_frac: float = 0.8    # ... only while the command descends at >= this fraction of speed (not in the ramps)
     band_lo_mm: float = -10.0   # touch accepted from table + this ...
     band_hi_mm: float = 15.0    # ... to table + this [mm]
-    cap_lag_mm: float = 15.0    # stop at this lag whatever happens (about 2.5 N) [mm]
+    cap_lag_mm: float = 15.0    # stop at this lag whatever happens (about 11 N straight down) [mm]
     cap_j4_deg: float = 3.0     # ... or this J4 lag [deg]
     press_mm: float = 8.0       # after a touch, command the lowest corner this far below the touch height [mm]
     backstop_mm: float = 20.0   # never command the lowest corner below table − this [mm]
