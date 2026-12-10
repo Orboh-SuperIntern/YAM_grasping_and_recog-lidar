@@ -114,6 +114,8 @@ def main(argv=None) -> int:
     ap.add_argument("--lidar", choices=["auto", "on", "off"], default="auto")
     ap.add_argument("--nothing-under", action="store_true",
                     help="the operator checked that nothing is under the tarp (sheet_ridge.py --nothing-under)")
+    ap.add_argument("--tarp-only", action="store_true",
+                    help="skip the object step: only the tarp (12-10 Sun: tarp first; objects on it are NOT checked)")
     ap.add_argument("--sheet-to", default="left",
                     help="where the tarp goes: left / right (out of the frame on that side, default left = the "
                          "metal bin's side), a bin name from GRASP_BINS, or x,y (base frame)")
@@ -170,7 +172,9 @@ def main(argv=None) -> int:
     rnd, streak, t_all = 0, 0, time.time()
     last = None   # the last tarp pull: {"mask", "uv", "xy", "inside"}
     print(f"[station] {'GO: the arm moves' if a.go else 'dry run: one round, no motion'}; tarp → {a.sheet_to}"
-          f"{' (nothing under it)' if a.nothing_under else ''}; objects → bins {bins}; log {csv_path}", flush=True)
+          f"{' (nothing under it)' if a.nothing_under else ''}; "
+          + ("objects NOT checked (--tarp-only)" if a.tarp_only else f"objects → bins {bins}") + f"; log {csv_path}",
+          flush=True)
 
     def finish(code: int, why: str) -> int:
         print(f"[station] {'DONE' if code == DONE else 'STOP'}: {why} ({rnd} rounds, {st.attempts} moves, "
@@ -197,13 +201,14 @@ def main(argv=None) -> int:
         n_in = sheet_frame.sheet_inside(mask)
 
         # 1. objects on the station (not the tarp, not what is already at a bin)
-        exclude = xy_list(bins.values())
-        snap = [py, "grasp/tools/snap.py", "--cap", cap, "--no-view", "--yoloe", "--in-frame",
-                "--not-sheet", os.path.join(cap, "sheet_mask.png"), f"--self-q={rest}",
-                *OBJ_SNAP_ARGS.split(), f"--exclude-xy={exclude}"]
-        run(snap, env, log, show=False)
         obj = None
-        if os.path.exists(os.path.join(cap, "object.npy")):
+        if not a.tarp_only:
+            exclude = xy_list(bins.values())
+            snap = [py, "grasp/tools/snap.py", "--cap", cap, "--no-view", "--yoloe", "--in-frame",
+                    "--not-sheet", os.path.join(cap, "sheet_mask.png"), f"--self-q={rest}",
+                    *OBJ_SNAP_ARGS.split(), f"--exclude-xy={exclude}"]
+            run(snap, env, log, show=False)
+        if not a.tarp_only and os.path.exists(os.path.join(cap, "object.npy")):
             obj = json.load(open(os.path.join(cap, "pick.json")))["chosen"]
         n_obj = 0 if obj is None else 1 + sum(1 for f in os.listdir(cap) if f.startswith("object_alt_"))
 
