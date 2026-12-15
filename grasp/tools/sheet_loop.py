@@ -61,6 +61,49 @@ def local_iou(prev: np.ndarray, now: np.ndarray, uv: tuple[float, float], r: int
     return iou(prev[y0:y1, x0:x1], now[y0:y1, x0:x1])
 
 
+# surface_change / pull_moved (S6c, 2026-12-15): a tarp larger than the camera's view keeps its mask outline when it
+# is pulled (12-10 19:17: local IoU 0.95 → "missed" although it moved), so the judge looks at the surface instead.
+# Measured on 12-10 in the 15 cm window around the bite: the 19:17 → 19:19 pull changed depth > 1 cm on 93 % of the
+# tarp pixels and colour > 60 on 24 %; four picture pairs with no arm move between them changed 0.2–1.7 % and 0 %.
+CHANGE_HALF_M = 0.075   # half the window around the bite [m]
+CHANGE_DZ = 0.01        # a depth change counted as a change [m]
+CHANGE_DC = 60          # a colour change counted as a change (largest of B, G, R; 0–255)
+MOVED_FRAC = 0.20       # this share of the window's tarp pixels changed = the tarp moved
+MOVED_SHRINK = 0.03     # or the tarp inside the frame shrank by this share
+
+
+def surface_change(prev_color: np.ndarray, prev_depth: np.ndarray, now_color: np.ndarray, now_depth: np.ndarray,
+                   sheet: np.ndarray, uv: tuple[float, float], fx: float, half_m: float = CHANGE_HALF_M,
+                   dz: float = CHANGE_DZ, dc: int = CHANGE_DC) -> dict:
+    """How much of the tarp around pixel uv changed between two pictures from the fixed camera. Depth in metres
+    (0 = no reading), colour BGR uint8, sheet = tarp mask (either picture's, OR-ed by the caller). The window is
+    ±half_m on the table, sized from the median depth near uv. Returns {"depth", "colour", "changed"} as shares of
+    the window's tarp pixels (depth: of those with a reading in both pictures) and the window half size "r_px"."""
+    H, W = sheet.shape
+    u, v = int(round(uv[0])), int(round(uv[1]))
+    near = prev_depth[max(0, v - 15):v + 16, max(0, u - 15):u + 16]
+    near = near[near > 0]
+    z = float(np.median(near)) if near.size else 0.85
+    r = max(5, int(round(half_m * fx / max(z, 0.2))))
+    sl = (slice(max(0, v - r), min(H, v + r + 1)), slice(max(0, u - r), min(W, u + r + 1)))
+    m = sheet[sl].astype(bool)
+    n = int(m.sum())
+    if n == 0:
+        return {"depth": 0.0, "colour": 0.0, "changed": 0.0, "r_px": r}
+    pd, nd = prev_depth[sl], now_depth[sl]
+    both = m & (pd > 0) & (nd > 0)
+    moved_d = both & (np.abs(pd - nd) > dz)
+    moved_c = m & (np.abs(prev_color[sl].astype(np.int16) - now_color[sl].astype(np.int16)).max(axis=-1) > dc)
+    return {"depth": float(moved_d.sum() / max(int(both.sum()), 1)), "colour": float(moved_c.sum() / n),
+            "changed": float((moved_d | moved_c).sum() / n), "r_px": r}
+
+
+def pull_moved(change: dict, inside_before: int, inside_now: int, frac: float = MOVED_FRAC,
+               shrink: float = MOVED_SHRINK) -> bool:
+    """The last pull moved the tarp: enough of the surface around the bite changed, or less tarp is in the frame."""
+    return change["changed"] >= frac or inside_before - inside_now >= shrink * max(inside_before, 1)
+
+
 @dataclass
 class RetryState:
     """Failed spots and the run of failures. A failure = a grasp that did not move the sheet, or a fold that could not
