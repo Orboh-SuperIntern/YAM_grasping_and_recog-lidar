@@ -6,3 +6,5 @@ grasp/runs
 *.bak-*.json
 grasp/runs_thor/
 *.pt
+# secrets
+.env

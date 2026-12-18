@@ -3,11 +3,12 @@ grasp/tools/sheet_loop.py gives up (no camera, no robot).
 
     PYTHONPATH=. ~/work/recog/.venv/bin/python -m unittest tests.test_sheet_loop -q
 """
+import os
 import unittest
 
 import numpy as np
 
-from grasp.tools.sheet_loop import RetryState, local_iou
+from grasp.tools.sheet_loop import RetryState, local_iou, pull_moved, surface_change
 from grasp.tools.sheet_snap import choose_fold, clear_border, parse_xy_list
 
 
@@ -72,6 +73,51 @@ class RetryPolicyTest(unittest.TestCase):
         st = RetryState(max_fails=3, max_attempts=2)
         st.attempts = 2
         self.assertIn("max-attempts", st.gave_up())
+
+
+PULL_DATA = os.path.join(os.path.dirname(__file__), "data", "station_pull_20261210")
+BITE_UV = (385.1, 160.2)  # the 19:17 bite (pick.json grasp_uv), full-image pixels
+
+
+def load_cap(name):
+    """A 240 x 240 crop of a 12-10 station picture: colour, depth [m], tarp mask, crop offset, fx, tarp px in frame."""
+    z = np.load(os.path.join(PULL_DATA, f"cap_{name}.npz"))
+    return z["color"], z["depth_mm"].astype(np.float32) / 1000.0, z["mask"], z["offset"], float(z["fx"]), int(z["inside_px"])
+
+
+def judge(a, b):
+    ca, da, ma, off, fx, ia = load_cap(a)
+    cb, db, mb, _, _, ib = load_cap(b)
+    uv = (BITE_UV[0] - off[0], BITE_UV[1] - off[1])
+    ch = surface_change(ca, da, cb, db, ma | mb, uv, fx)
+    return ch, pull_moved(ch, ia, ib)
+
+
+class SurfaceChangeTest(unittest.TestCase):
+    """S6c: the judge must see a pull inside a tarp that fills the camera's view (12-10 19:17 read "missed")."""
+
+    def test_the_19_17_pull_reads_moved(self):
+        ch, moved = judge("191710", "191917")
+        self.assertTrue(moved)
+        self.assertGreater(ch["depth"], 0.8)        # measured 0.93
+        self.assertGreater(ch["colour"], 0.15)      # measured 0.24
+        self.assertEqual(ch["r_px"], 54)            # ±7.5 cm at 0.85 m
+
+    def test_no_arm_move_reads_missed(self):
+        ch, moved = judge("191611", "191710")       # 19:16 → 19:17: dry round, nothing moved
+        self.assertFalse(moved)
+        self.assertLess(ch["changed"], 0.05)
+
+    def test_same_picture_and_no_tarp(self):
+        c, d, m, *_ = load_cap("191710")
+        self.assertEqual(surface_change(c, d, c, d, m, (120, 120), 605.0)["changed"], 0.0)
+        empty = np.zeros_like(m)
+        self.assertEqual(surface_change(c, d, c, d, empty, (120, 120), 605.0)["changed"], 0.0)
+
+    def test_less_tarp_in_the_frame_counts_as_moved(self):
+        still = {"changed": 0.0}
+        self.assertTrue(pull_moved(still, 100_000, 96_000))
+        self.assertFalse(pull_moved(still, 100_000, 99_000))
 
 
 if __name__ == "__main__":

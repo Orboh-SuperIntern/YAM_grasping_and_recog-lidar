@@ -271,7 +271,17 @@ def main(argv=None) -> int:
                          "touch straight down (grasp/touch_grasp.py), instead of checking grasp/plan.py's poses")
     ap.add_argument("--flat", action="store_true",
                     help="touch grasps only: no fold → a spot where the tarp lies flat (grasp/sheet_flat.py)")
+    ap.add_argument("--reel", action="store_true",
+                    help="touch grasps only (S6c): the bite that drags the most tarp out of the frame "
+                         "(grasp/sheet_reel.py), folds and, with --flat, flat spots ranked together; only tarp inside "
+                         "the frame; the drop walks along the frame's edge away from --drops")
+    ap.add_argument("--drops", default="", help="--reel: 'x,y;x,y' base [m]: where earlier bites were dropped")
+    ap.add_argument("--reel-max", type=float, default=None, help="--reel: the longest drag [m] (sheet_reel.REEL_MAX)")
+    ap.add_argument("--reel-margin", type=float, default=None,
+                    help="--reel: drop this far past the frame's edge [m] (sheet_reel.REEL_MARGIN)")
     a = ap.parse_args(argv)
+    if a.reel and not a.touch:
+        ap.error("--reel needs --touch (the bites are touch grasps)")
     if a.capture_to:
         rc = capture_into(a.capture_to, a.lidar != "off", a.serial, a.frames)
         print(f"[sheet-ridge] captured into {a.capture_to} (rc {rc})", flush=True)
@@ -346,11 +356,40 @@ def main(argv=None) -> int:
 
     Cb = view.Cb
     chosen, G, S = None, None, None
-    if a.touch:  # 12-10 19:14: plan.py's jaw-clearance check on its tilted poses flipped with a few mm of depth
+    flat, drop, reel_info = False, None, None
+    if a.reel:  # S6c: rank folds and flat spots by how much tarp the drag takes out of the frame
+        from grasp import sheet_reel
+        from grasp.sheet_flat import flat_spots
+        if not has_frame:
+            print("[sheet-ridge] --reel needs the tape frame (grasp/config/sheet_frame.json)", flush=True)
+            return NO_FOLD
+        d_max = a.reel_max if a.reel_max is not None else sheet_reel.REEL_MAX
+        margin = a.reel_margin if a.reel_margin is not None else sheet_reel.REEL_MARGIN
+        cands = list(good[:MAX_RIDGES])
+        if a.flat:
+            cands += flat_spots(H, view.lo, view.cell, sheet, reach & view.area, pull, parse_xy_list(a.exclude_xy),
+                                a.exclude_r, foreign)
+        poly = sheet_frame.polygon_on_table(K, T_bc, sr_table_z(view, np.mean([r.xy for r in cands], 0))
+                                            if cands else 0.0)
+        ranked, pull = sheet_reel.rank(cands, poly, pull, d_max, margin)   # drag straight out through the pile edge
+        print(f"[sheet-ridge] --reel: {len(ranked)} of {len(cands)} folds / flat spots inside the frame", flush=True)
+        for r in ranked[:12]:
+            is_flat = bool(r.notes) and r.notes[0] == "flat"
+            if first_touchable([r], view, bad, flat=is_flat) is not None:
+                chosen, flat, G, S = r, is_flat, np.zeros((0, 4, 4)), np.zeros(0)
+                break
+        if chosen is not None:
+            drop, outside = sheet_reel.drop_point(chosen.xy, pull, chosen.drag, chosen.exit_d, parse_xy_list(a.drops))
+            a.pull_dist = float(np.linalg.norm(drop - chosen.xy))
+            reel_info = {"exit_m": round(chosen.exit_d, 4), "drag_m": round(a.pull_dist, 4), "ends_outside": outside,
+                         "candidates": len(ranked)}
+            print(f"[sheet-ridge] --reel: {'flat spot' if flat else 'fold'} {chosen.exit_d:.2f} m inside the edge → "
+                  f"drag {a.pull_dist:.2f} m, ends {'outside' if outside else 'INSIDE'} the frame", flush=True)
+    elif a.touch:  # 12-10 19:14: plan.py's jaw-clearance check on its tilted poses flipped with a few mm of depth
         chosen = first_touchable(good[:MAX_RIDGES], view, bad, flat=False)
         if chosen is not None:
             G, S = np.zeros((0, 4, 4)), np.zeros(0)
-    for r in ([] if a.touch else good[:MAX_RIDGES]):
+    for r in ([] if a.touch or a.reel else good[:MAX_RIDGES]):
         Tb, Sb = sr.grasp_poses(r, view.n_t, view.d_t, grip.TIP, corners=tip_corners)
         near = Cb[np.linalg.norm(Cb[:, :2] - r.xy, axis=1) < 0.12]
         ok = check_poses(Tb, near, view.n_t, view.d_t, a.jaw_clear)
@@ -359,8 +398,7 @@ def main(argv=None) -> int:
             break
         r.veto = "no grasp clears the table, the keep-out boxes and the fold"
         bad.append(r)
-    flat = False
-    if chosen is None and a.flat:
+    if chosen is None and a.flat and not a.reel:
         from grasp.sheet_flat import flat_spots
         spots = flat_spots(H, view.lo, view.cell, sheet, reach & view.area, pull, parse_xy_list(a.exclude_xy),
                            a.exclude_r, foreign)
@@ -371,16 +409,16 @@ def main(argv=None) -> int:
                   f"({len(spots)} flat spots; {', '.join(chosen.notes[1:])})", flush=True)
         else:
             print(f"[sheet-ridge] --flat: {len(spots)} flat spots, none the arm can touch straight down", flush=True)
-    drop = None
     if chosen is not None:
         Pc = (Cb - T_bc[:3, 3]) @ T_bc[:3, :3]                      # camera frame
         near = np.linalg.norm(Cb[:, :2] - chosen.xy, axis=1) < a.patch
         obj = Pc[near].astype(np.float32)
-        if a.pull_dist is None:
+        if drop is None and a.pull_dist is None:
             out_d = (sheet_frame.exit_distance(sheet_frame.polygon_on_table(K, T_bc, sr_table_z(view, chosen.xy)),
                                                chosen.xy, pull) if has_frame else 0.15)
             a.pull_dist = float(np.clip(out_d + a.pull_margin, a.pull_min, a.pull_max))
-        drop = chosen.xy + a.pull_dist * pull
+        if drop is None:
+            drop = chosen.xy + a.pull_dist * pull
         ob_b = Cb[near]
         centre = (ob_b[:, :2].min(0) + ob_b[:, :2].max(0)) / 2      # plan_place.py moves this to --at
         drop_at = drop + (centre - chosen.xy)
@@ -408,7 +446,7 @@ def main(argv=None) -> int:
                        "ridge": {**ridge, "yaw_deg": round(chosen.yaw_deg, 1)}, "grasps": int(len(S))},
             "sheet_frac": round(float(mask.mean()), 4), "model": os.path.abspath(resolve_model(a.model)),
             "lidar": {"used": view.lidar_ok, "pose": view.pose.as_dict()}, "nothing_under": bool(a.nothing_under),
-            "ridges": {"pinchable": len(good), "vetoed": len(bad)}}
+            "ridges": {"pinchable": len(good), "vetoed": len(bad)}, "reel": reel_info}
     json.dump(pick, open(os.path.join(d, "pick.json"), "w"), indent=1)
     print(f"[sheet-ridge] {d}: fold at base {np.round(chosen.xy, 3).tolist()}, {100 * chosen.height:.1f} cm high, "
           f"{1000 * chosen.width:.0f} mm wide at the tips ({100 * chosen.tip_h:.1f} cm), yaw {chosen.yaw_deg:.0f} deg, "
