@@ -43,9 +43,11 @@ import numpy as np
 REPO = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
 sys.path.insert(0, REPO)
 
+from grasp import path_check  # noqa: E402
+
 RUNS = os.path.join(REPO, "grasp", "runs")
 NO_SHEET, NOT_IN_REACH, NO_FOLD, LIDAR_FAILED = 1, 2, 3, 4
-STALE = ("object.npy", "pick.json", "grasps_cam.npz", "plan.json", "floor_plane.json")
+STALE = ("object.npy", "pick.json", "grasps_cam.npz", "plan.json", "floor_plane.json", path_check.GRID_FILE)
 MAX_RIDGES = 6        # ridges tried in score order until one has grasps that pass the checks
 
 
@@ -330,6 +332,7 @@ def main(argv=None) -> int:
             ref = {"points": rz["points"], "gravity": rz["gravity"] if "gravity" in rz.files else None}
     view = lv.build(depth, K, T_bc, lidar, calib, ref, lp.load_last_good() if lidar is not None else None)
     print("[sheet-ridge] " + " / ".join(view.pose.lines()), flush=True)
+    path_check.save(view, d)
     if a.lidar == "on" and not view.lidar_ok:
         print("[sheet-ridge] --lidar on, but the LiDAR cannot be used: " + "; ".join(view.pose.tried), flush=True)
         return LIDAR_FAILED

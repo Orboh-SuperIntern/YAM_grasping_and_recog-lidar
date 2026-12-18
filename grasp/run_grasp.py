@@ -8,8 +8,10 @@ A drag plan (plan.json "drag": true, grasp/tools/plan_place.py --drag; tarp reel
 at the near speed: the held tarp slides over the table, and a fast pull could tear a thin bite out of the jaws.
 
 Before anything moves, every segment is checked: joint limits, the arm above the table (fingertips may go down to
---floor-clear only next to the grasp / place), and the keep-out boxes (GRASP_KEEPOUT_BOXES). If the gripper closes
-all the way (nothing between the jaws) the object is reported as missed and the arm goes back to rest without placing.
+--floor-clear only next to the grasp / place), the keep-out boxes (GRASP_KEEPOUT_BOXES), and, when the capture has
+one, a live obstacle in grasp/path_check.py's merged camera + LiDAR height grid (grasp/tools/sheet_ridge.py's
+capture; --no-path-check turns this off). If the gripper closes all the way (nothing between the jaws) the object
+is reported as missed and the arm goes back to rest without placing.
 
 Touch plans (plan.json "mode": "touch", grasp/tools/touch_plan.py; grasp/touch_grasp.py, 2026-12-10 Sun) replace
 pregrasp → grasp → close with the touch grasp: from the pregrasp the fingertips go straight down slowly, watched
@@ -41,6 +43,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 from grasp import arm as armcfg  # noqa: E402
 from grasp import contact  # noqa: E402
 from grasp import gripper as grip  # noqa: E402
+from grasp import path_check  # noqa: E402
 from grasp import touch_grasp  # noqa: E402
 from grasp.plan import arm_points, in_keepout  # noqa: E402
 from ik.yam_ik import YamIK  # noqa: E402
@@ -50,7 +53,8 @@ class Blocked(SystemExit):
     pass
 
 
-def check_segment(ik, qa, qb, n_b, d_b, min_h, boxes, name, n=20):
+def check_segment(ik, qa, qb, n_b, d_b, min_h, boxes, name, n=20, grid=None):
+    ignore = path_check.footprint(grid, arm_points(ik, qb), path_check.IGNORE_CELLS) if grid is not None else None
     for s in np.linspace(0, 1, n):
         q = qa + (qb - qa) * s
         if not ik.within_limits(q):
@@ -61,6 +65,13 @@ def check_segment(ik, qa, qb, n_b, d_b, min_h, boxes, name, n=20):
             raise Blocked(f"[run] Blocked: {name} brings the arm {h * 1000:.0f} mm above the table (min {min_h * 1000:.0f} mm)")
         if boxes and in_keepout(P, boxes):
             raise Blocked(f"[run] Blocked: {name} enters a keep-out box (GRASP_KEEPOUT_BOXES)")
+        if grid is not None:
+            hit = path_check.obstacle_near(grid, P, min_h, ignore)
+            if hit is not None:
+                xy, h_obs, h_pt = hit
+                raise Blocked(f"[run] Blocked: {name} passes within {min_h * 1000:.0f} mm of a live obstacle "
+                              f"{h_obs * 1000:.0f} mm high near ({xy[0]:.2f}, {xy[1]:.2f}) that was not planned "
+                              "around (camera + LiDAR; recapture to clear it)")
 
 
 def main(argv=None) -> int:
@@ -88,6 +99,8 @@ def main(argv=None) -> int:
     ap.add_argument("--fake-soft", default=None, help="--fake: a heaped tarp 'h,k' [m, -]: below h the fingertips lag k of "
                                                       "the depth (12-15 17:34: about 0.05,0.37)")
     ap.add_argument("--fake-slip", type=float, default=None, help="--fake: the closed jaws lose the tarp above this [m]")
+    ap.add_argument("--no-path-check", action="store_true",
+                    help="skip the live camera+LiDAR obstacle check (grasp/path_check.py) even if the capture has one")
     a = ap.parse_args(argv)
     if a.fake and (a.go or a.sim):
         raise SystemExit("[run] --fake excludes --go and --sim")
@@ -96,6 +109,10 @@ def main(argv=None) -> int:
         plan = json.load(f)
     ik = YamIK()
     boxes = armcfg.keepout_boxes()
+    grid = None if a.no_path_check or os.environ.get("GRASP_PATH_CHECK") == "off" else path_check.load(a.cap_dir)
+    if grid is not None:
+        print(f"[run] path check: {a.cap_dir}/{path_check.GRID_FILE} loaded "
+              f"({'camera + LiDAR' if grid.lidar_ok else 'camera only'})", flush=True)
     fl = plan.get("floor") or {"n": [0, 0, 1], "d": -float(os.environ.get("GRASP_FLOOR_Z", "0"))}
     n_b, d_b = np.array(fl["n"]), float(fl["d"])
     rad = lambda k: np.deg2rad(plan[k])  # noqa: E731
@@ -181,14 +198,15 @@ def main(argv=None) -> int:
                     path = contact.descend_path(ik, q, n_b, d_b, -cfg.backstop_mm / 1000, cfg.speed, cfg.ramp_s)
                 except ValueError as e:
                     raise Blocked(f"[run] Blocked: the touch descent: {e}")
-                check_segment(ik, q, path.Q[-1], n_b, d_b, -cfg.backstop_mm / 1000 - 0.002, boxes, "touch descent")
+                check_segment(ik, q, path.Q[-1], n_b, d_b, -cfg.backstop_mm / 1000 - 0.002, boxes, "touch descent",
+                              grid=grid)
                 print(f"[run] touch descent: {len(path.Q) / contact.RATE_HZ:.1f} s, fingertips {path.h[0] * 1000:.0f} → "
                       f"{path.h[-1] * 1000:.0f} mm (the backstop)")
                 q = rad("q_grasp_deg")
                 continue
             if qt is None:
                 continue
-            check_segment(ik, q, qt, n_b, d_b, h, boxes, name)
+            check_segment(ik, q, qt, n_b, d_b, h, boxes, name, grid=grid)
             q = qt
     except Blocked as e:
         print(e)
