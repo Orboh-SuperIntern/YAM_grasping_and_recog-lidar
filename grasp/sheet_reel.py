@@ -34,6 +34,11 @@ SWING_DEG = 85.0      # the drop within this angle of the bite around the arm's 
 R_MAX = 0.50          # ... and within this distance of the base [m] (reached: 0.48 m at (-0.375, -0.297))
 OUT_BONUS = 0.10      # a drag that ends outside the frame counts this much more [m]
 QUALITY_W = 0.02      # r.score (0.5-1) adds up to this [m]: a tie-break only
+# the low drag (grasp/tools/touch_plan.py --lift, plan_place.py --carry-h --drag): the fingertips stay about 4 cm over
+# the table, so the rest of the tarp follows by friction. Offline 12-15: an 8 cm carry could not reach x -0.375 past
+# the left edge (carry_ik), a 3 cm one could; a 0 cm one failed the 3 cm clearance of the lift → carry segment.
+DRAG_LIFT = 0.04      # lift after the pinch [m]
+DRAG_CARRY = 0.03     # carry pose this far above the release pose (the release is 1 cm above the grasp) [m]
 
 
 def reach_drag(xy: np.ndarray, pull: np.ndarray, d_max: float = REEL_MAX, swing_deg: float = SWING_DEG,

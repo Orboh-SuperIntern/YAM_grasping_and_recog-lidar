@@ -74,6 +74,24 @@ class TouchConfig:
     hold_min: float = 0.0055    # the gripper's settled reading (normalised) above this = tarp between the jaws.
                                 # 12-10 S3 step 4: empty 0.0041 ± 0.0001, 1-4 layers 0.0070-0.0078, 8 layers
                                 # 0.012-0.015; real pinches 0.0090, 0.0092 (both held). Its stall flag says nothing.
+    squash_mm: float = 11.0     # "squash" (S6c-5, 12-15): a heaped tarp pushes back before the table does. The lag
+                                # above the baseline at least this, while the fingertips are inside the tarp (below
+                                # the height map's tarp surface - squash_margin_mm), = pinch here. 12-10 free air:
+                                # at most 9.3 mm (friction creep); 12-15 17:34 tarp: 10 mm at +22 mm, cap at +17 mm
+    squash_margin_mm: float = 10.0  # ... the fingertips at least this far below the tarp's surface [mm]
+    squash_max_mm: float = 20.0  # ... and only this close to the table [mm]: 12-15/12-18, 19 squash pinches: under
+                                # 20 mm 7 of 8 held 1+ layers through the drag; 31-61 mm 1 of 11 (4 thin, 6 empty).
+                                # Higher up the descent goes on (the cap still stops a stiff heap)
+    end_table_mm: float = 6.0   # squash allowed and the path ended with no stop, the fingertips measured at most this
+    end_table_dl_mm: float = 4.0  # high over the touched table and the lag at least this above its baseline → "squash"
+                                # there (12-18 14:27: a pose sagging 10 mm in free air + a soft heap's 4-5 mm ate the
+                                # 20 mm backstop: the fingertips reached the table, 0.8 mm, dl 11 mm, as the command
+                                # stopped; free-air descents end 35-42 mm up, so this can't fire in the air)
+    thin_max: float = 0.0068    # a hold reading under this is a thin bite (S6a 19:17: 0.0061 caught a small bite;
+                                # one layer reads 0.0070): open, press repinch_mm deeper, close again (S6b/S6c)
+    repinch_on: bool = False    # 12-18: off. 8 re-pinches, none helped: 0.0064 → 0.0056 (4×), 0.0061 → 0.0056,
+                                # 0.0055 → 0.0042 (lost), 0.0055 → 0.0055 (3×): opening lets go of what was caught
+    repinch_mm: float = 4.0     # ... this much deeper than the press, never past the backstop [mm]
     kp: list = field(default_factory=list)  # gains the thresholds were measured with ([] = not checked)
     kd: list = field(default_factory=list)
     measured: str = ""          # where the numbers come from ("" = defaults, not yet measured on the arm)
@@ -222,11 +240,15 @@ def descend_path(ik, q_start, n, d, h_end: float, speed: float, ramp_s: float = 
 class TouchMonitor:
     """Watches a running descent (one update per tick) and says when and why to stop. See the module docstring."""
 
-    def __init__(self, ik, path: Path, n, d, cfg: TouchConfig, rate: float = RATE_HZ):
+    def __init__(self, ik, path: Path, n, d, cfg: TouchConfig, rate: float = RATE_HZ,
+                 squash_below_h: float | None = None):
         self.ik, self.path, self.n, self.d, self.cfg, self.rate = ik, path, np.asarray(n, float), float(d), cfg, rate
+        # "squash" allowed only below this height [m] (the tarp's surface there minus the margin); None = never
+        self.squash_below_h = squash_below_h
         self.k0 = int(round(cfg.baseline_from_s * rate))
         self.k1 = self.k0 + max(1, int(round(cfg.baseline_s * rate)))
         self.lag0 = self.j40 = None
+        self.end_table = False      # "squash" given by finish(): the path ended with the fingertips on the table
         self.lag_start = self.j4_start = None  # offsets at the first tick: the caps use them until the baseline is ready
         self._buf_lag, self._buf_j4 = [], []
         self.h_meas, self.lag, self.j4, self.ratio = [], [], [], []
@@ -271,6 +293,9 @@ class TouchMonitor:
         self.ratio.append(ratio)
         if dl * 1000 > c.cap_lag_mm or dj4 > c.cap_j4_deg:
             return self._stop("cap", k, hm)
+        if (self.squash_below_h is not None and cruise and dl * 1000 >= c.squash_mm and hm < self.squash_below_h
+                and c.band_lo_mm <= hm * 1000 <= c.squash_max_mm):
+            return self._stop("squash", k, hm)   # the tarp pushes back: pinch here (S6c-5)
         if cruise and ratio < c.speed_ratio:
             self.run += 1
             self.max_run = max(self.max_run, self.run)
@@ -295,9 +320,19 @@ class TouchMonitor:
         return kind
 
     def finish(self) -> str:
-        """The path ended without a stop: "no_table" (the lag left at the end is friction, not a touch: 12-10 17:50)."""
+        """The path ended without a stop: "no_table" (the lag left at the end is friction, not a touch: 12-10 17:50).
+        With squash allowed (a heaped tarp, nothing under it): fingertips measured on the touched table (within
+        end_table_mm) and still pushed back (end_table_dl_mm) → "squash" there: the tarp was pressed to the table."""
         if self.kind is None:
-            self.kind, self.k_stop = "no_table", len(self.lag) - 1
+            k = len(self.lag) - 1
+            c = self.cfg
+            if self.squash_below_h is not None and k >= 0:
+                hm = self.h_meas[-1]
+                dl = self.lag[-1] - (self.lag0 if self.lag0 is not None else self.lag_start)
+                if c.band_lo_mm <= hm * 1000 <= c.end_table_mm and dl * 1000 >= c.end_table_dl_mm:
+                    self.end_table = True
+                    return self._stop("squash", k, hm)
+            self.kind, self.k_stop = "no_table", k
         return self.kind
 
     def log(self) -> dict:
@@ -309,7 +344,7 @@ class TouchMonitor:
                 "p_touch": None if self.p_touch is None else self.p_touch.tolist()}
 
 
-def replay(log: dict, cfg: TouchConfig, rate: float = RATE_HZ) -> TouchMonitor:
+def replay(log: dict, cfg: TouchConfig, rate: float = RATE_HZ, squash_below_h: float | None = None) -> TouchMonitor:
     """Run the touch rule `cfg` over a saved descent (touch_<k>.npz of grasp/tools/touch_test.py: h_cmd, h_meas,
     j4_deg) and return the monitor (.kind: the stop, or "no_table"; .max_run: the longest stall streak)."""
     h_cmd = np.asarray(log["h_cmd"], float)
@@ -317,7 +352,7 @@ def replay(log: dict, cfg: TouchConfig, rate: float = RATE_HZ) -> TouchMonitor:
     j4 = np.asarray(log["j4_deg"], float)  # only differences are used: any offset is fine
     path = Path(Q=np.zeros((len(h_cmd), 7)), h=h_cmd, v=np.gradient(h_cmd) * rate if len(h_cmd) > 1 else np.zeros(1),
                 T0=np.eye(4))
-    m = TouchMonitor(None, path, np.array([0.0, 0.0, 1.0]), 0.0, cfg, rate)
+    m = TouchMonitor(None, path, np.array([0.0, 0.0, 1.0]), 0.0, cfg, rate, squash_below_h=squash_below_h)
     for k in range(len(h_cmd)):
         if m.update_h(k, float(h_meas[k]), float(j4[k])):
             break
@@ -337,7 +372,7 @@ def max_stall_run(logs, cfg: TouchConfig) -> int:
 # -- the skill -----------------------------------------------------------------------------------------------
 @dataclass
 class TouchResult:
-    kind: str                     # touch | high | low | cap | no_table
+    kind: str                     # touch | squash | high | low | cap | no_table
     h_touch: float | None         # measured lowest-corner height above the table at the touch [m]
     pressed: bool                 # the press was set (kind == "touch" and press requested)
     log: dict
@@ -364,7 +399,7 @@ def retreat(arm, ik, mm: float, dps: float = 10.0, label: str = "touch: retreat"
 
 
 def touch_down(arm, ik, n, d, cfg: TouchConfig, *, h_end: float | None = None, press: bool = True,
-               press_dps: float = 3.0, label: str = "touch") -> TouchResult:
+               press_dps: float = 3.0, label: str = "touch", squash_below_h: float | None = None) -> TouchResult:
     """From the current pose (fingertips above the target spot, about start_above_mm up), go straight down at
     cfg.speed until the monitor stops it, then press (touch) or retreat (anything else). h_end: where the path ends
     [m above the table]; default −backstop_mm, so that a table at or a little under 0 is met while the command still
@@ -380,10 +415,17 @@ def touch_down(arm, ik, n, d, cfg: TouchConfig, *, h_end: float | None = None, p
     # a hair past a joint limit (straight-down poses often have J5 at its 0 deg stop)
     q0 = arm._q_cmd if arm._q_cmd is not None else arm.q()
     path = descend_path(ik, q0, n, d, h_end, cfg.speed, cfg.ramp_s)
-    mon = TouchMonitor(ik, path, n, d, cfg)
+    mon = TouchMonitor(ik, path, n, d, cfg, squash_below_h=squash_below_h)
     k, why = arm.stream(path.Q, label=f"{label}: down", on_tick=lambda k, o: mon.update(k, o["q"]))
     kind = why or mon.finish()
     log = mon.log()
+    if kind == "squash":   # hold where the tarp pushed back (not the command 11 mm deeper); no press: it presses already
+        arm.hold()
+        arm.log(f"{label}: the tarp pushes back at {mon.h_touch * 1000:+.1f} mm (lag "
+                f"{(mon.lag[-1] - (mon.lag0 or 0.0)) * 1000:.1f} mm) after {k / RATE_HZ:.2f} s"
+                + (" (end of the path: the tarp pressed onto the table)" if mon.end_table else "") + ": pinch here")
+        log["end_table"] = bool(mon.end_table)
+        return TouchResult(kind, mon.h_touch, False, log)
     if kind == "touch":
         arm.log(f"{label}: table found {mon.h_touch * 1000:+.1f} mm from the plane after {k / RATE_HZ:.2f} s")
         if not press:

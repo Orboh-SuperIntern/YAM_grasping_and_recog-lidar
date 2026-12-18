@@ -9,6 +9,8 @@ Training: grasp/tools/sheet_seg_train.py. Inference: `SheetSegmenter(path).mask(
 """
 from __future__ import annotations
 
+import os
+
 import numpy as np
 
 MEAN = (0.485, 0.456, 0.406)
@@ -53,6 +55,17 @@ class SheetSegmenter:
         self.model = build_model(pretrained_backbone=False)
         self.model.load_state_dict(ck["state_dict"])
         self.model.eval().to(self.device)
+
+    _cache: dict = {}
+
+    @classmethod
+    def cached(cls, path: str) -> "SheetSegmenter":
+        """One loaded model per checkpoint file for the whole process (station_clear.py runs the ridge picker in its
+        own process every round: 2026-12-18, loading torch + the model took ~4 s of every round)."""
+        key = os.path.realpath(path)
+        if key not in cls._cache:
+            cls._cache[key] = cls(path)
+        return cls._cache[key]
 
     def prob(self, img_bgr: np.ndarray) -> np.ndarray:
         import cv2

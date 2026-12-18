@@ -134,3 +134,40 @@ def pinch(arm, cfg: contact.TouchConfig, settle_s: float = 0.3) -> tuple[float, 
         time.sleep(settle_s)
     g = float(arm.gripper())
     return g, g > cfg.hold_min
+
+
+def layers(g: float | None, cfg: contact.TouchConfig | None = None) -> str:
+    """What the claw's reading says is between the pads (12-10 S3 step 4, tarp held by hand: empty 0.0041, 1-4 layers
+    0.0070-0.0078, 8 layers 0.012-0.015)."""
+    cfg = cfg or contact.TouchConfig()
+    if g is None:
+        return "?"
+    if g <= cfg.hold_min:
+        return "empty"
+    if g < cfg.thin_max:
+        return "thin bite"
+    return "1-4 layers" if g < 0.010 else "many layers"
+
+
+def repinch(arm, ik, n: np.ndarray, d: float, cfg: contact.TouchConfig, settle_s: float = 0.3,
+            deeper_mm: float | None = None) -> tuple[float, bool, str]:
+    """A thin bite (hold_min < reading < thin_max): open, press cfg.repinch_mm deeper than the last command (never
+    past the backstop), close slowly again. Returns (gripper reading, held, what was done). The press stays below the
+    force cap: 8 + 4 mm is about 9 N straight down (0.77 N/mm, 12-10 S3)."""
+    q_now = arm._q_cmd if arm._q_cmd is not None else arm.q()
+    T_now = ik.fk_T(q_now)
+    h_now = contact.lowest_height(T_now, n, d)
+    deeper = cfg.repinch_mm if deeper_mm is None else deeper_mm
+    h_target = max(h_now - deeper / 1000, -cfg.backstop_mm / 1000)
+    if h_target >= h_now - 1e-4:   # no deeper (a squash bite, or at the backstop): open and close again in place
+        arm.set_gripper(grip.OPEN, 0.8, "open for the re-pinch", hold="cmd")
+        g, held = pinch(arm, cfg, settle_s)
+        return g, held, "closed again in place"
+    qp = contact.shifted_q(ik, q_now, T_now, (h_target - h_now) / max(float(n[2]), 1e-6))
+    if qp is None:
+        g, held = pinch(arm, cfg, settle_s)
+        return g, held, "no IK deeper: closed again in place"
+    arm.set_gripper(grip.OPEN, 0.8, "open for the re-pinch", hold="cmd")
+    arm.move_to(qp, 3.0, label="re-pinch: press deeper", from_cmd=True, settle_s=0.2, min_time_s=0.3)
+    g, held = pinch(arm, cfg, settle_s)
+    return g, held, f"pressed {1000 * (h_now - h_target):.0f} mm deeper"

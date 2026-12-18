@@ -4,7 +4,9 @@
   stand_color.mp4, stand_depth.npz      fixed D435i (GRASP_CAMERA_SERIAL)
   wrist_color.mp4, wrist_depth.npz      wrist D405 (GRASP_WRIST_SERIAL), if connected
      *_depth.npz: depth uint16 (N,H,W) in units of depth_scale, t_host (N,) [s, time.time()], t_device (N,) [ms],
-                  K (3,3), depth_scale. Colour frame i in the mp4 = depth frame i (aligned to colour).
+                  K (3,3), depth_scale, color_index (N,): depth frame i is aligned to colour frame color_index[i] of
+                  the mp4. Depth is kept every GRASP_REC_DEPTH_EVERY-th frame (default 3, i.e. 10 fps at 30 fps):
+                  2026-12-18, compressing every depth frame of both cameras took ~25 s after every move.
   commands.npz                          100 Hz commanded / measured joints + gripper (grasp/yam_robot.py)
   robot.mcap                            every motor feedback frame from i2rt (position, velocity, effort, torques)
   meta.json                             result, timing, git commit, calibration, GRASP_* settings
@@ -48,23 +50,31 @@ def _record(name: str, serial: str, out_dir: str, fps: int, w: int, h: int, stop
         K = np.array([[i.fx, 0, i.ppx], [0, i.fy, i.ppy], [0, 0, 1.0]])
         align = rs.align(rs.stream.color)
         vw = cv2.VideoWriter(os.path.join(out_dir, f"{name}_color.mp4"), cv2.VideoWriter_fourcc(*"mp4v"), fps, (w, h))
-        depth, t_host, t_dev = [], [], []
+        every = max(1, int(os.environ.get("GRASP_REC_DEPTH_EVERY", "3")))
+        depth, t_host, t_dev, c_idx = [], [], [], []
+        k = 0   # colour frames written
         while not stop_evt.is_set():
             try:
-                fs = align.process(pipe.wait_for_frames(2000))
+                fs = pipe.wait_for_frames(2000)
             except RuntimeError:
                 continue
+            keep = k % every == 0
+            if keep:
+                fs = align.process(fs)   # aligning is costly: only for the depth frames that are kept
             c, d = fs.get_color_frame(), fs.get_depth_frame()
             if not c or not d:
                 continue
             vw.write(np.asanyarray(c.get_data()))
-            depth.append(np.asanyarray(d.get_data()).copy())
-            t_host.append(time.time()); t_dev.append(c.get_timestamp())
+            if keep:
+                depth.append(np.asanyarray(d.get_data()).copy())
+                t_host.append(time.time()); t_dev.append(c.get_timestamp()); c_idx.append(k)
+            k += 1
             n_frames.value += 1
         vw.release()
         if depth:
             np.savez_compressed(os.path.join(out_dir, f"{name}_depth.npz"), depth=np.stack(depth), t_host=np.array(t_host),
-                                t_device=np.array(t_dev), K=K, depth_scale=scale, serial=serial)
+                                t_device=np.array(t_dev), color_index=np.array(c_idx), K=K, depth_scale=scale,
+                                serial=serial, depth_every=every)
     except Exception as e:  # noqa: BLE001
         err_q.put(f"{type(e).__name__}: {e}")
     finally:

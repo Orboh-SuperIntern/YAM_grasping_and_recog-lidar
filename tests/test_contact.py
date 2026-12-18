@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import io
+import json
 import os
 import tempfile
 import unittest
@@ -60,6 +61,11 @@ class RealFreeAir(unittest.TestCase):
         m = contact.replay(lg, contact.TouchConfig())
         self.assertGreater(float(m.log()["lag_mm"][-1]), 6.0)
         self.assertEqual(m.kind, "no_table")
+
+    def test_squash_never_fires_in_free_air(self):
+        # S6c-5: even allowed everywhere, the push-back rule stays quiet on the 9 free-air descents (lag up to 9.3 mm)
+        for lg in self.logs:
+            self.assertEqual(contact.replay(lg, contact.TouchConfig(), squash_below_h=1.0).kind, "no_table")
 
     def test_a_start_offset_is_not_a_cap(self):
         lg = dict(self.logs[0])
@@ -203,3 +209,84 @@ class TouchDown(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class RealSquash(unittest.TestCase):
+    """12-15 17:34, run 2 bite 1 (grasp/runs/cap_station_20261215_173431): the touch descent over a 14.6 cm fold of a
+    heaped tarp. The squashed tarp pushed back more and more (lag 1 → 6 → 10 → 14 mm from 50 to 17 mm above the
+    table) and the force cap stopped it at +17.4 mm, before any pinch."""
+
+    @classmethod
+    def setUpClass(cls):
+        d = os.path.join(os.path.dirname(__file__), "data", "touch_squash_20261215")
+        with np.load(os.path.join(d, "touch_descent.npz"), allow_pickle=True) as z:
+            cls.log = {k: z[k] for k in ("h_cmd", "h_meas", "j4_deg")}
+        with open(os.path.join(d, "pick.json")) as f:
+            cls.tarp_h = json.load(f)["chosen"]["fold_height_m"]
+
+    def test_without_squash_it_is_the_cap_as_on_the_arm(self):
+        m = contact.replay(self.log, contact.TouchConfig())
+        self.assertEqual(m.kind, "cap")
+        self.assertAlmostEqual(m.h_touch * 1000, 17.4, delta=0.5)
+
+    def test_with_squash_it_pinches_before_the_cap(self):
+        cfg = contact.TouchConfig()
+        m = contact.replay(self.log, cfg, squash_below_h=self.tarp_h - cfg.squash_margin_mm / 1000)
+        self.assertEqual(m.kind, "squash")
+        self.assertTrue(18.0 < m.h_touch * 1000 < 25.0, m.h_touch)
+        self.assertLess(m.k_stop, contact.replay(self.log, cfg).k_stop)
+
+    def test_squash_is_only_inside_the_tarp(self):
+        # the fingertips must be below the tarp's surface: a limit under the push-back height = no squash (the cap)
+        m = contact.replay(self.log, contact.TouchConfig(), squash_below_h=0.015)
+        self.assertEqual(m.kind, "cap")
+
+
+class RealEndTable(unittest.TestCase):
+    """12-18 14:27, full-clearing run bite 1 (grasp/runs/cap_station_20261218_142730): a pose that sags 10 mm in free
+    air (lag0 9.8 mm, earlier bites −11 to +2) over a soft heap that pushed back only 4-5 mm. The fingertips reached
+    the table (0.8 mm) as the command stopped at the backstop: no stall while cruising, no 11 mm squash → "no_table"
+    on the arm, and the station stopped. The tarp was pressed onto the table: with squash allowed, pinch there."""
+
+    @classmethod
+    def setUpClass(cls):
+        f = os.path.join(os.path.dirname(__file__), "data", "touch_endtable_20261218", "touch_descent_142730.npz")
+        with np.load(f, allow_pickle=True) as z:
+            cls.log = {k: z[k] for k in ("h_cmd", "h_meas", "j4_deg")}
+
+    def test_without_squash_it_is_no_table_as_on_the_arm(self):
+        m = contact.replay(self.log, contact.TouchConfig())
+        self.assertEqual(m.kind, "no_table")
+        self.assertFalse(m.end_table)
+
+    def test_with_squash_the_tarp_pressed_onto_the_table_is_pinched(self):
+        m = contact.replay(self.log, contact.TouchConfig(), squash_below_h=0.0543)   # as planned on the arm
+        self.assertEqual(m.kind, "squash")
+        self.assertTrue(m.end_table)
+        self.assertLess(abs(m.h_touch * 1000 - 0.8), 1.0)
+
+    def test_free_air_ends_far_above_the_table(self):
+        # the 9 free-air descents end 35-42 mm up: the end-of-path rule can't pinch in the air
+        for lg in free_logs():
+            m = contact.replay(lg, contact.TouchConfig(), squash_below_h=1.0)
+            self.assertEqual(m.kind, "no_table")
+            self.assertFalse(m.end_table)
+
+    def test_not_pushed_back_is_not_a_squash(self):
+        lg = dict(self.log)
+        lg["h_meas"] = np.minimum(lg["h_meas"], lg["h_cmd"] + 0.0098)   # the fingertips follow at the baseline lag
+        m = contact.replay(lg, contact.TouchConfig(), squash_below_h=0.0543)
+        self.assertEqual(m.kind, "no_table")
+
+
+class SquashOnlyNearTheTable(unittest.TestCase):
+    def test_high_push_back_is_not_pinched(self):
+        # a heap that pushes back 12 mm from 45 mm down to the table (12-18 14:40: squash at +45.8 mm, closed empty):
+        # now it goes on, and a heap this soft reaches the table, where it squashes
+        n = 1300
+        h_cmd = np.linspace(0.09, -0.02, n)
+        lag = np.clip((0.06 - h_cmd) * 0.4, 0.0, 0.012)      # the heap pushes back more and more, then levels off
+        lg = {"h_cmd": h_cmd, "h_meas": np.maximum(h_cmd + lag, 0.0005), "j4_deg": np.zeros(n)}
+        m = contact.replay(lg, contact.TouchConfig(), squash_below_h=0.10)
+        self.assertEqual(m.kind, "squash")
+        self.assertLessEqual(m.h_touch * 1000, contact.TouchConfig().squash_max_mm)

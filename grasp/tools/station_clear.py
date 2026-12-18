@@ -24,6 +24,13 @@ every round starts from a fresh picture and decides only the next move.
     tried again next round). Something solid under the tarp (touch "high") → that spot is skipped from then on; the
     table not where it was touched, no table or the force cap → stop, a person checks (exit 2). --flat-pinch: when
     no fold passes, pinch where the tarp lies flat (grasp/sheet_flat.py) instead of stopping for a person.
+  --reel (plan step S6c, 2026-12-15; Sun's recursive pull): the tarp is larger than the frame, so it is reeled out
+    bite by bite (= --touch --tarp-only --flat-pinch): the bite that drags the most tarp toward the left pile
+    (grasp/sheet_reel.py: inside the frame, straight out through the pile edge, as far as the arm reaches), a low drag
+    (4 cm lift, 3 cm carry, 15 deg/s: plan_place.py --drag), the drop walking along the edge away from earlier drops,
+    shorter drags if the full one is out of reach. A pull is judged by the surface around the bite (sheet_loop.
+    surface_change: depth / colour changed, or less tarp in the frame), not the mask's outline, which can't change
+    while the tarp fills the view (12-10 19:17 read "missed" although it moved). --max-bites caps the moves.
 
 Stops (exit code): 0 the station is clear (or the dry round was fine); 1 --max-fails failures in a row or
 --max-attempts moves used; 2 a person is needed (no fold to pinch: Sun's decision 12-10, stop and report, a person
@@ -34,6 +41,8 @@ reshapes the tarp; the sheet out of reach; the LiDAR failed with --lidar on); 3 
     PYTHONPATH=. $PY grasp/tools/station_clear.py --go --nothing-under    # the tarp has nothing under it
     PYTHONPATH=. $PY grasp/tools/station_clear.py --tarp-only --touch     # dry: the tarp by touch
     PYTHONPATH=. $PY grasp/tools/station_clear.py --tarp-only --touch --flat-pinch   # ... and flat tarp if no fold
+    PYTHONPATH=. $PY grasp/tools/station_clear.py --reel                  # dry: one reeling bite
+    PYTHONPATH=. $PY grasp/tools/station_clear.py --reel --max-bites 3 --go   # MOVES: reel the tarp out, 3 bites
 Needs: the GraspGenX server for objects (README), the LiDAR snapshot server (grasp/tools/lidar_server.sh) unless
 --lidar off, GRASP_SHEET_SEG. Stop: Ctrl-C, or touch ~/grasp_runs/STOP (run_grasp.py also stops the current move).
 """
@@ -51,7 +60,8 @@ import numpy as np
 REPO = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
 sys.path.insert(0, REPO)
 
-from grasp.tools.sheet_loop import RetryState, load_site_env, local_iou, run  # noqa: E402
+from grasp.tools.sheet_loop import (RetryState, load_site_env, local_iou, pull_moved, run, run_inproc,  # noqa: E402
+                                    surface_change)
 
 RUNS = os.path.join(REPO, "grasp", "runs")
 STOP_FILE = os.path.expanduser("~/grasp_runs/STOP")
@@ -67,6 +77,8 @@ OBJ_PLAN_ARGS = ("--obstacle-objects --max-tilt 45 --rounds 1 --per-call 600 --m
 OBJ_PLACE_ARGS = "--yaw-auto --carry-h 0.08"
 SHEET_PLAN_ARGS = "--center-tol 0.05 --jaw-clear 0.008 --min-score 0.5 --max-tilt 45 --floor-clear 0.006"
 SHEET_PLACE_ARGS = "--carry-h 0.08"
+PLACE_SCALES = (1.0, 0.75, 0.5)
+REEL_SCALES = (1.0, 0.85, 0.7, 0.55, 0.4)   # a drag the arm can't reach is shortened in finer steps
 
 
 def parse_bins(s: str) -> dict[str, tuple[float, float]]:
@@ -120,6 +132,9 @@ def touch_outcome(cap: str, rc: int) -> tuple[str, bool]:
     except (OSError, ValueError):
         t = {}
     if rc == GRASP_MISSED:
+        if t.get("slipped"):   # S6c-5: held at the pinch, lost by the lift
+            return (f"the tarp slipped out at the {t['slipped']} (gripper {t.get('grip_pinch')} → "
+                    f"{t.get('grip_lift')})"), False
         return f"pinched nothing (gripper {t.get('grip')})", False
     kind = t.get("kind")
     if kind == "high":
@@ -128,6 +143,23 @@ def touch_outcome(cap: str, rc: int) -> tuple[str, bool]:
             "no_table": "touch: no table down to the backstop: check the table / grasp/config/table_touch.json",
             "cap": "touch: the force cap stopped the descent: check what is under the gripper"}.get(
                 kind, f"touch: {kind}"), True
+
+
+def judge_reel(last: dict, cap: str, mask: np.ndarray, n_in: int) -> tuple[bool, dict]:
+    """--reel: did the last pull move the tarp? The surface around its bite (grasp/tools/sheet_loop.surface_change)
+    or less tarp in the frame, between the last pull's picture and this one (same fixed camera)."""
+    from grasp.capture import load_capture
+    c0, d0, K = load_capture(last["cap"])
+    c1, d1, _ = load_capture(cap)
+    ch = surface_change(c0, d0, c1, d1, last["mask"] | mask, last["uv"], float(K[0, 0]))
+    return pull_moved(ch, last["inside"], n_in), ch
+
+
+def gripper_limits_from(out: str) -> str | None:
+    """The gripper limits i2rt calibrated, from run_grasp.py's output ("... set GRASP_GRIPPER_LIMITS="a,b" ...")."""
+    import re
+    m = re.search(r'GRASP_GRIPPER_LIMITS="(-?[0-9.]+,-?[0-9.]+)"', out or "")
+    return m.group(1) if m else None
 
 
 def xy_list(pts) -> str:
@@ -163,8 +195,20 @@ def main(argv=None) -> int:
     ap.add_argument("--flat-pinch", action="store_true",
                     help="with --touch: when no fold passes, pinch where the tarp lies flat (grasp/sheet_flat.py; "
                          "12-10 S3: flat pinches by touch held 2 of 2)")
+    ap.add_argument("--reel", action="store_true",
+                    help="reel a tarp larger than the frame out to the left pile, bite by bite (S6c; = --touch "
+                         "--tarp-only --flat-pinch, grasp/sheet_reel.py, a low slow drag, the surface judge)")
+    ap.add_argument("--max-bites", type=int, default=None, help="--reel: arm moves at most (default 15)")
     ap.add_argument("--run-args", default="", help="extra run_grasp.py arguments")
+    ap.add_argument("--calibrate-first", action="store_true",
+                    help="before round 1: grasp/tools/station_calib.py (clock, camera marker, LiDAR from the arm; with "
+                         "--go the arm visits its calibration poses and accepted updates are installed)")
     a = ap.parse_args(argv)
+    if a.reel:
+        a.touch = a.tarp_only = a.flat_pinch = True
+        a.max_attempts = a.max_bites if a.max_bites is not None else 15
+    elif a.max_bites is not None:
+        ap.error("--max-bites goes with --reel (else --max-attempts)")
     if a.flat_pinch and not a.touch:
         ap.error("--flat-pinch needs --touch (without touch a flat pinch closes on air)")
 
@@ -180,12 +224,13 @@ def main(argv=None) -> int:
 
     import cv2
 
-    from grasp import sheet_frame
+    from grasp import sheet_frame, sheet_reel
     from grasp.sheet_seg import SheetSegmenter
     from grasp.tools.sheet_snap import clear_border
 
     py, rest = sys.executable, env.get("GRASP_REST", "0,0,0,0,0,0")
-    seg = SheetSegmenter(a.seg_model)
+    seg = SheetSegmenter.cached(a.seg_model)
+    from grasp.tools import sheet_ridge as ridge_tool   # runs in this process (run_inproc): models stay loaded
     sheet_frame.load()
     st = RetryState(max_fails=a.max_fails, max_attempts=a.max_attempts)
     os.makedirs(os.path.dirname(STOP_FILE), exist_ok=True)
@@ -195,11 +240,12 @@ def main(argv=None) -> int:
     csv_path = os.path.join(RUNS, f"station_clear_{time.strftime('%Y%m%d_%H%M%S')}.csv")
     rows: list[dict] = []
     sheet_fails: list = []          # tarp spots that did not move the sheet: the ridge picker skips them
+    drops: list = []                # --reel: where earlier bites were dropped (the next drop steps away from them)
 
     def record(**kw):
         rows.append(kw)
-        keys = ["round", "cap", "objects", "sheet_px", "action", "what", "grasp_xy", "to_xy", "judged_last", "result",
-                "seconds"]
+        keys = ["round", "cap", "objects", "sheet_px", "action", "what", "grasp_xy", "to_xy", "judged_last", "change",
+                "result", "seconds"]
         with open(csv_path, "w", newline="") as f:
             w = csv.DictWriter(f, keys, extrasaction="ignore")
             w.writeheader()
@@ -209,13 +255,33 @@ def main(argv=None) -> int:
     last = None   # the last tarp pull: {"mask", "uv", "xy", "inside"}
     print(f"[station] {'GO: the arm moves' if a.go else 'dry run: one round, no motion'}; tarp → {a.sheet_to}"
           f"{' (nothing under it)' if a.nothing_under else ''}{' by touch' if a.touch else ''}; "
-          + ("objects NOT checked (--tarp-only)" if a.tarp_only else f"objects → bins {bins}") + f"; log {csv_path}",
+          + (f"; REEL, at most {a.max_attempts} bites" if a.reel else "")
+          + "; " + ("objects NOT checked (--tarp-only)" if a.tarp_only else f"objects → bins {bins}") + f"; log {csv_path}",
           flush=True)
 
     def finish(code: int, why: str) -> int:
         print(f"[station] {'DONE' if code == DONE else 'STOP'}: {why} ({rnd} rounds, {st.attempts} moves, "
               f"{time.time() - t_all:.0f} s). Log {csv_path}", flush=True)
         return code
+
+    if a.calibrate_first:
+        t_c = time.time()
+        print("[station] pre-run check: clock, camera, LiDAR (grasp/tools/station_calib.py"
+              + (", the arm visits its calibration poses)" if a.go else ", dry)"), flush=True)
+        crc, cout = run([py, "-u", "grasp/tools/station_calib.py"] + (["--go", "--install"] if a.go else []), env)
+        verdict = [ln.split("[calib] ", 1)[1] for ln in cout.splitlines()
+                   if ln.startswith("[calib] ") and ln.split("[calib] ", 1)[1].split(":")[0] in
+                   ("clock", "camera", "LiDAR", "Blocked")]
+        record(round=0, action="pre-run check", what=" | ".join(verdict), result=f"rc {crc}",
+               seconds=round(time.time() - t_c, 1))
+        if crc == 4:
+            return finish(ARM_ERROR, "the camera check FAILED (the marker is not where the arm says): redo the "
+                                     "hand-eye calibration before running")
+        if crc == 1:
+            return finish(ARM_ERROR, "the pre-run check stopped (STOP file or an arm error)")
+        if crc == 3:
+            print("[station] the pre-run check could not move (see above): running with the calibration as it is",
+                  flush=True)
 
     while True:
         if not a.go and rnd >= 1:
@@ -227,7 +293,8 @@ def main(argv=None) -> int:
         if last is None and st.gave_up():
             return finish(GAVE_UP, st.gave_up())
         cap = os.path.join(RUNS, f"cap_station_{time.strftime('%Y%m%d_%H%M%S')}")
-        rc, _ = run([py, "grasp/tools/sheet_ridge.py", "--capture-to", cap, "--lidar", a.lidar], env, show=False)
+        rc, _ = run_inproc(ridge_tool.main, ["--capture-to", cap, "--lidar", a.lidar], env, show=False,
+                           name="sheet_ridge.py")
         if rc != 0:
             return finish(ARM_ERROR, f"capture failed (rc {rc})")
         log = os.path.join(cap, "station.log")
@@ -249,8 +316,22 @@ def main(argv=None) -> int:
         n_obj = 0 if obj is None else 1 + sum(1 for f in os.listdir(cap) if f.startswith("object_alt_"))
 
         # 2. judge the last tarp pull with this picture (as sheet_loop.py)
-        judged, liou = "", None
-        if last is not None:
+        judged, liou, change = "", None, ""
+        if last is not None and a.reel:
+            moved, ch = judge_reel(last, cap, mask, n_in)
+            change = f"{ch['changed']:.2f} (depth {ch['depth']:.2f}, colour {ch['colour']:.2f})"
+            why = (f"surface changed {ch['changed']:.0%} around the bite (depth {ch['depth']:.0%}, colour "
+                   f"{ch['colour']:.0%}), in the frame {last['inside']} → {n_in} px")
+            if moved:
+                judged = "moved"
+                st.progress()
+                print(f"[station] the last pull moved the tarp: {why}", flush=True)
+            else:
+                judged = "missed"
+                sheet_fails.append(tuple(last["xy"]))
+                st.failed(last["xy"], f"the tarp did not move around the last bite: {why}")
+            last = None
+        elif last is not None:
             liou = local_iou(last["mask"], mask, last["uv"], a.judge_r)
             if liou >= a.same_iou and last["inside"] - n_in < 0.10 * max(last["inside"], 1):
                 judged = "missed"
@@ -267,7 +348,8 @@ def main(argv=None) -> int:
         action = next_action(n_obj, n_in, a.min_inside_px)
         what = f"{obj['material']} ({obj['mat_conf']:.2f})" if obj else ("tarp" if action == "sheet" else "")
         print(f"=== [station] round {rnd}: objects {n_obj}, tarp px in the frame {n_in} → {action} {what}", flush=True)
-        base = dict(round=rnd, cap=cap, objects=n_obj, sheet_px=n_in, action=action, what=what, judged_last=judged)
+        base = dict(round=rnd, cap=cap, objects=n_obj, sheet_px=n_in, action=action, what=what, judged_last=judged,
+                    change=change)
         if action == "clear":
             streak += 1
             record(**base, result=f"clear {streak}/{a.confirm}", seconds=round(time.time() - t0, 1))
@@ -312,12 +394,17 @@ def main(argv=None) -> int:
                     ridge.append("--touch")
                 if a.flat_pinch:
                     ridge.append("--flat")
-                src, _ = run(ridge, env, log)
+                if a.reel:
+                    ridge += ["--reel", f"--drops={xy_list(drops)}"]
+                src, _ = run_inproc(ridge_tool.main, ridge[2:], env, log, name="sheet_ridge.py")
                 if src != 0:
                     break
                 pick = json.load(open(os.path.join(cap, "pick.json")))["chosen"]
                 if a.touch:
-                    run([py, "grasp/tools/touch_plan.py", cap, f"--q={rest}"], env, log, show=False)
+                    lift = ["--lift", str(sheet_reel.DRAG_LIFT)] if a.reel else []
+                    if a.reel and a.nothing_under:   # S6c-5: pinch where a heaped tarp pushes back
+                        lift.append("--squash")
+                    run([py, "grasp/tools/touch_plan.py", cap, f"--q={rest}", *lift], env, log, show=False)
                 else:
                     run([py, "grasp/plan.py", cap, f"--q={rest}", "--no-render", *SHEET_PLAN_ARGS.split()], env, log,
                         show=False)
@@ -341,13 +428,14 @@ def main(argv=None) -> int:
                 continue
             gxy = [round(float(v), 3) for v in json.load(open(plan_p)).get("tcp_base", pick["grasp_xyz_base"])[:2]]
             at = place_at(target, pick)
-            place = [py, "grasp/tools/plan_place.py", cap, f"--at={at[0]:.4f},{at[1]:.4f}", *SHEET_PLACE_ARGS.split()]
+            place = [py, "grasp/tools/plan_place.py", cap, f"--at={at[0]:.4f},{at[1]:.4f}",
+                     *(["--carry-h", str(sheet_reel.DRAG_CARRY), "--drag"] if a.reel else SHEET_PLACE_ARGS.split())]
             # thin film: the gripper closes almost fully while holding it; a touch plan checks it with contact.json
             empty_below = [] if a.touch else ["--empty-below", "0"]
 
         # 4. place: the bin / target, or a shorter move towards it if out of reach
         placed = False
-        for s in (1.0, 0.75, 0.5):
+        for s in (REEL_SCALES if a.reel and action == "sheet" else PLACE_SCALES):
             run(place + ["--scale", str(s)], env, log, show=False)
             if "q_place_deg" in json.load(open(plan_p)):
                 placed = True
@@ -375,10 +463,19 @@ def main(argv=None) -> int:
         st.attempts += 1
         print(f"=== [station] move {st.attempts}/{a.max_attempts}: {action} {what} at {gxy} → {to_xy} (ARM MOVES)",
               flush=True)
-        rc, _ = run([py, "-u", "grasp/run_grasp.py", cap, "--go", *empty_below, *a.run_args.split()], env, log)
-        if rc == ARM_ERROR:
-            record(**base, grasp_xy=gxy, to_xy=to_xy, result="arm error", seconds=round(time.time() - t0, 1))
-            return finish(ARM_ERROR, f"run_grasp.py stopped with an arm error: see {log}")
+        rc, out = run([py, "-u", "grasp/run_grasp.py", cap, "--go", *empty_below, *a.run_args.split()], env, log)
+        lim = gripper_limits_from(out)
+        if lim and not env.get("GRASP_GRIPPER_LIMITS"):
+            # i2rt calibrated the gripper on this connect (it opens and closes, ~5-10 s): reuse its limits for the
+            # rest of the session. The motor's frame stays while it is powered; if it does not match, connect()
+            # refuses (gripper reading out of 0..1) and the station stops as an arm error.
+            env["GRASP_GRIPPER_LIMITS"] = lim
+            print(f"[station] gripper limits {lim}: reused for the next bites (no calibration)", flush=True)
+        if rc not in (0, GRASP_MISSED, TOUCH_REFUSED):
+            # 3 = arm error; anything else = run_grasp.py crashed (12-15 17:26: "CAN interface can2 does not exist",
+            # exit 1, was judged as a pull that did not move the tarp and the loop went on to the next bite)
+            record(**base, grasp_xy=gxy, to_xy=to_xy, result=f"arm error (rc {rc})", seconds=round(time.time() - t0, 1))
+            return finish(ARM_ERROR, f"run_grasp.py stopped with an arm error (rc {rc}): see {log}")
         if action == "object":
             if rc == GRASP_MISSED:
                 fail(gxy, f"the gripper closed on nothing ({what})")
@@ -395,7 +492,10 @@ def main(argv=None) -> int:
                     sheet_fails.append(tuple(gxy))  # something solid under the tarp there: skip the spot from now on
                 fail(gxy, why)
                 continue
-            last = {"mask": mask, "uv": pick["grasp_uv"], "xy": gxy, "inside": n_in}
+            last = {"mask": mask, "uv": pick["grasp_uv"], "xy": gxy, "inside": n_in, "cap": cap}
+            if a.reel and to_xy is not None:   # the grasp point's drop (plan_place moves the patch centre to to_xy)
+                off = np.subtract(pick["drop_xy_base"], pick.get("drop_grasp_xy_base", pick["drop_xy_base"]))
+                drops.append((float(to_xy[0] - off[0]), float(to_xy[1] - off[1])))
             record(**base, grasp_xy=gxy, to_xy=to_xy, result="pulled", seconds=round(time.time() - t0, 1))
 
 

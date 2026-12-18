@@ -4,6 +4,8 @@
 Sequence (joint-space, minimum-jerk moves; transit speed far from the objects, near speed close to them):
   start/rest → above (transit) → pregrasp → grasp (near) → close gripper → lift (near)
   → [if placing: carry (transit) → place (near) → open → carry (near)] → rest (transit)
+A drag plan (plan.json "drag": true, grasp/tools/plan_place.py --drag; tarp reeling S6c, 2026-12-15) moves lift → carry
+at the near speed: the held tarp slides over the table, and a fast pull could tear a thin bite out of the jaws.
 
 Before anything moves, every segment is checked: joint limits, the arm above the table (fingertips may go down to
 --floor-clear only next to the grasp / place), and the keep-out boxes (GRASP_KEEPOUT_BOXES). If the gripper closes
@@ -39,6 +41,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 from grasp import arm as armcfg  # noqa: E402
 from grasp import contact  # noqa: E402
 from grasp import gripper as grip  # noqa: E402
+from grasp import touch_grasp  # noqa: E402
 from grasp.plan import arm_points, in_keepout  # noqa: E402
 from ik.yam_ik import YamIK  # noqa: E402
 
@@ -82,6 +85,9 @@ def main(argv=None) -> int:
     ap.add_argument("--fake", action="store_true", help="run against grasp/fake_robot.py: a virtual table, no motors")
     ap.add_argument("--fake-floor", type=float, default=0.0, help="--fake: the surface under the fingertips [m above the table]")
     ap.add_argument("--fake-grip", type=float, default=0.0, help="--fake: the gripper's reading when closed (tarp ~0.009)")
+    ap.add_argument("--fake-soft", default=None, help="--fake: a heaped tarp 'h,k' [m, -]: below h the fingertips lag k of "
+                                                      "the depth (12-15 17:34: about 0.05,0.37)")
+    ap.add_argument("--fake-slip", type=float, default=None, help="--fake: the closed jaws lose the tarp above this [m]")
     a = ap.parse_args(argv)
     if a.fake and (a.go or a.sim):
         raise SystemExit("[run] --fake excludes --go and --sim")
@@ -138,7 +144,9 @@ def main(argv=None) -> int:
         from grasp.fake_robot import FakeTableRobot
         from grasp.yam_robot import YamArm
         q_start = np.deg2rad(armcfg.parse_q(a.start) or armcfg.rest_deg())
-        arm = YamArm(FakeTableRobot(ik, q_start, n_b, d_b, floor_h=a.fake_floor, grip_closed=a.fake_grip), sim=True)
+        soft_h, soft_k = (float(v) for v in a.fake_soft.split(",")) if a.fake_soft else (0.0, 0.0)
+        arm = YamArm(FakeTableRobot(ik, q_start, n_b, d_b, floor_h=a.fake_floor, grip_closed=a.fake_grip,
+                                    soft_h=soft_h, soft_k=soft_k, slip_h=a.fake_slip), sim=True)
         arm.realtime = False
     else:
         q_start = np.deg2rad(armcfg.parse_q(a.start) or armcfg.rest_deg())
@@ -155,7 +163,8 @@ def main(argv=None) -> int:
                   ("CLOSE", None, None, None),
                   ("grasp→lift", rad("q_lift_deg"), N, a.floor_clear)]
     if place:
-        steps += [("lift→carry", rad("q_carry_deg"), T, a.arm_clear),
+        steps += [("lift→carry (drag)" if plan.get("drag") else "lift→carry", rad("q_carry_deg"),
+                   N if plan.get("drag") else T, a.arm_clear),
                   ("carry→place", rad("q_place_deg"), N, a.floor_clear),
                   ("OPEN", None, None, None),
                   ("place→carry", rad("q_carry_deg"), N, a.floor_clear),
@@ -238,9 +247,30 @@ def main(argv=None) -> int:
                 print(f"[run] holding (gripper {g:.3f})")
                 continue
             if name == "OPEN":
+                if touch and touch_res is not None:   # the claw at the end of the drag, before letting go
+                    touch_res["grip_drag"] = round(float(arm.gripper()), 5)
+                    touch_res["layers_drag"] = touch_grasp.layers(touch_res["grip_drag"], cfg)
+                    save_touch(a.cap_dir, touch_res)
+                    print(f"[run] after the drag: gripper {touch_res['grip_drag']:.4f} "
+                          f"({touch_res['layers_drag']})", flush=True)
                 arm.set_gripper(grip.OPEN, a.gripper_s, "release")
                 continue
             arm.move_to(qt, spd, label=name)
+            if touch and touch_res is not None and name == "grasp→lift":
+                # S6c-5: the claw after the lift — the tarp's weight can pull a thin bite out before the drag
+                g = round(float(arm.gripper()), 5)
+                touch_res.update(grip_lift=g, layers_lift=touch_grasp.layers(g, cfg))
+                save_touch(a.cap_dir, touch_res)
+                if g <= cfg.hold_min:
+                    print(f"[run] the tarp slipped out at the lift (gripper {g:.4f} ≤ {cfg.hold_min}): missed",
+                          flush=True)
+                    touch_res.update(held=False, slipped="lift")
+                    save_touch(a.cap_dir, touch_res)
+                    arm.set_gripper(grip.OPEN, 0.8, "open")
+                    arm.move_to(q_rest, T, label="lift→rest")
+                    rc = 4
+                    break
+                print(f"[run] after the lift: gripper {g:.4f} ({touch_res['layers_lift']})", flush=True)
         if rc == 0:
             print(f"[run] done ({time.time() - t0:.1f} s){' — placed' if place else ''}; back at rest")
     except MotionAborted as e:
@@ -304,7 +334,8 @@ def touch_step(arm, ik, plan, cfg, n_b, d_b, cap_dir, rec_dir, rad, q_rest, T, N
 
     try:
         try:
-            r = contact.touch_down(arm, ik, n_b, d_b, cfg, press=True)
+            r = contact.touch_down(arm, ik, n_b, d_b, cfg, press=True,
+                                   squash_below_h=(plan.get("touch") or {}).get("squash_below_h"))
         except ValueError as e:  # the descent can't be followed from where the arm is (checked again before moving)
             print(f"[run] Blocked: the touch descent: {e}")
             out.update(rc=3, kind="blocked")
@@ -314,7 +345,8 @@ def touch_step(arm, ik, plan, cfg, n_b, d_b, cap_dir, rec_dir, rad, q_rest, T, N
         np.savez_compressed(os.path.join(rec_dir or cap_dir, "touch_descent.npz"),
                             **{k: np.asarray(v) for k, v in r.log.items() if v is not None})
         print(f"[run] touch: {r.kind}" + (f" at {r.h_touch * 1000:+.1f} mm" if r.h_touch is not None else ""), flush=True)
-        if not (r.kind == "touch" and r.pressed):
+        squash = r.kind == "squash"   # S6c-5: the tarp pushed back before the table: pinch where it is
+        if not ((r.kind == "touch" and r.pressed) or squash):
             print({"high": "[run] something solid under the tarp: not pinched, back to rest",
                    "low": "[run] the table is lower than where it was touched: not pinched, back to rest",
                    "no_table": "[run] no table found down to the backstop: not pinched, back to rest",
@@ -324,7 +356,14 @@ def touch_step(arm, ik, plan, cfg, n_b, d_b, cap_dir, rec_dir, rad, q_rest, T, N
             back("touch")
             return out
         g, held = touch_grasp.pinch(arm, cfg)
-        out.update(grip=round(g, 5), held=bool(held))
+        out["grip_pinch"] = round(g, 5)
+        if cfg.repinch_on and held and g < cfg.thin_max:  # S6b/S6c thin bite: open, press deeper, close (off: 12-18)
+            g1 = g
+            # after a squash the tarp already pushes back: close again in place (deeper would reach the force cap)
+            g, held, how = touch_grasp.repinch(arm, ik, n_b, d_b, cfg, deeper_mm=0.0 if squash else None)
+            out["repinch"] = {"grip_before": round(g1, 5), "how": how}
+            print(f"[run] thin bite (gripper {g1:.4f} < {cfg.thin_max}): re-pinch, {how} → {g:.4f}", flush=True)
+        out.update(grip=round(g, 5), held=bool(held), layers=touch_grasp.layers(g, cfg))
         if not held:
             print(f"[run] the gripper closed to {g:.4f} (≤ {cfg.hold_min}): no tarp between the jaws — missed", flush=True)
             arm.set_gripper(grip.OPEN, 0.8, "open")
@@ -332,11 +371,16 @@ def touch_step(arm, ik, plan, cfg, n_b, d_b, cap_dir, rec_dir, rad, q_rest, T, N
             arm.move_to(q_rest, T, label="lift→rest")
             out["rc"] = 4
             return out
-        print(f"[run] holding tarp (gripper {g:.4f} > {cfg.hold_min})", flush=True)
+        print(f"[run] holding tarp (gripper {g:.4f} > {cfg.hold_min}: {out['layers']})", flush=True)
         return out
     finally:
-        with open(os.path.join(cap_dir, "touch.json"), "w") as f:
-            json.dump(out, f, indent=1)
+        save_touch(cap_dir, out)
+
+
+def save_touch(cap_dir: str, out: dict) -> None:
+    """<cap_dir>/touch.json: the touch, the pinch and the claw readings (pinch, lift, drag) of this bite."""
+    with open(os.path.join(cap_dir, "touch.json"), "w") as f:
+        json.dump(out, f, indent=1)
 
 
 def shutdown(arm, q_rest, sim: bool = False, tol_deg: float = 4.0) -> None:

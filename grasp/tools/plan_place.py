@@ -63,7 +63,12 @@ def main(argv=None) -> int:
                     help="release the object this much higher than where it was grasped [m] (bins with walls: raise it)")
     ap.add_argument("--yaw-auto", action="store_true", help="round/square objects: try every yaw; long objects: ±30° only")
     ap.add_argument("--any-yaw", action="store_true", help="try every yaw (15° steps)")
+    ap.add_argument("--drag", action="store_true",
+                    help="tarp reeling (S6c, grasp/sheet_reel.py): the held tarp is dragged low to the spot, so any "
+                         "yaw will do; plan.json gets \"drag\": true and run_grasp.py drags at the near speed")
     a = ap.parse_args(argv)
+    if a.drag:
+        a.any_yaw = True
 
     plan = json.load(open(os.path.join(a.cap_dir, "plan.json")))
     T_bc = t_base_cam()
@@ -165,7 +170,8 @@ def main(argv=None) -> int:
         return 1
     m, qc, qp, tgt, yaw = best
     plan.update(q_carry_deg=np.rad2deg(qc).tolist(), q_place_deg=np.rad2deg(qp).tolist(),
-                place_target_xy=np.round(tgt, 4).tolist(), place_yaw_deg=int(yaw), place_from_xy=cur.round(3).tolist())
+                place_target_xy=np.round(tgt, 4).tolist(), place_yaw_deg=int(yaw), place_from_xy=cur.round(3).tolist(),
+                drag=bool(a.drag), carry_h=a.carry_h)
     json.dump(plan, open(os.path.join(a.cap_dir, "plan.json"), "w"), indent=2)
     print(f"[place] from {np.round(cur, 3).tolist()} to {np.round(tgt, 3).tolist()} yaw {yaw:+d} deg; "
           f"min joint-limit margin {m:.1f}°; q_place {np.round(np.rad2deg(qp), 1).tolist()}")
