@@ -17,8 +17,24 @@ of the check: the arm is meant to stand there (the grasp or touch target), so th
 stray obstacle. Every other cell under the path counts if it reaches within the segment's own clearance — the same
 `min_h` check_segment already uses against the flat table, so there is one clearance, not two.
 
-Today: real-robot verification is open (Figure 1); this module only has the fixed-grid unit tests in
-tests/test_path_check.py.
+2026-12-18, first real-robot check: the saved grid blocked the very first segment of a real plan, on a 274 mm
+"obstacle" that turned out to be the arm's own gripper, hanging into the stand camera's view (captures are taken
+with the arm at GRASP_REST, grasp/capture.py, but REST still leaves it in frame). save(..., mask_arm=True) now
+clears the cells under the arm's own body at rest (grasp/arm_model.py + the URDF) before saving, so this is no
+longer read back as a stray obstacle; tests/test_path_check.py's ArmMaskTest checks this against the real IK.
+
+Same day, second real check: with the arm's body masked, a 254 mm obstacle remained at the wrist — the wrist
+camera housing, bolted on but not part of the URDF's visual meshes, so grasp/arm_model.py's ArmModel never samples
+it. WRIST_CAM_OFFSET is its centre in link5's frame (found from that one real reading, not from a drawing), masked
+by the same rest-pose call as a generous sphere; a change to the housing or its mount needs a new offset here.
+WRIST_CAM_RADIUS covers the housing and the first stretch of its cable; a fresh capture that same evening still
+blocked once, further along the cable's loop.
+
+**Known limitation**, not fixed tonight: the wrist camera's cable is loose, not a rigid part of the arm, so its
+far reach drapes differently every time it is coiled — no fixed offset from a link can cover it in general.
+Masking only handles what is rigidly fixed to the arm (its body, the camera housing close to its mount); a long
+loose cable near the workspace either needs it taped down close to the mount, or real-robot checking that runs
+with it genuinely out of the camera's view.
 """
 from __future__ import annotations
 
@@ -31,6 +47,11 @@ from grasp import lidar_fuse as lf
 
 GRID_FILE = "path_grid.npz"
 IGNORE_CELLS = 2     # dilation (cells) of the end pose's own footprint left out of the check
+ARM_MASK_CELLS = 3   # dilation (cells) of the arm's own rest-pose footprint left out of a saved grid (mask_arm=True)
+WRIST_CAM_LINK = "link5"
+WRIST_CAM_OFFSET = np.array([-0.040, 0.180, 0.055])   # the wrist camera housing's centre, link5's frame (module docstring)
+WRIST_CAM_RADIUS = 0.10   # [m] generous half-size of the housing + its (flexing) cable loop
+_arm_model = None    # built once (samples every link's mesh): grasp.arm_model.ArmModel
 
 
 @dataclass
@@ -44,12 +65,37 @@ class HeightGrid:
     lidar_ok: bool
 
 
-def save(view, cap_dir: str, name: str = GRID_FILE) -> str:
-    """The merged height grid from a built grasp.lidar_view.View, next to a capture's plan.json."""
+def _arm_rest_cells(grid: HeightGrid, dilate: int = ARM_MASK_CELLS) -> set:
+    """Grid cells under the arm's own body at GRASP_REST (grasp/arm_model.py + the URDF), grown by `dilate` cells.
+    Needs pinocchio (grasp/arm_model.py's IK); only called from save()'s mask_arm=True."""
+    global _arm_model
+    if _arm_model is None:
+        from grasp.arm_model import ArmModel
+        _arm_model = ArmModel()
+    from grasp import arm as armcfg
+    q = np.deg2rad(armcfg.rest_deg())
+    P, _, _ = _arm_model.points(q)
+    cells = footprint(grid, P, dilate)
+    T5 = _arm_model.link_T(q, WRIST_CAM_LINK)
+    cam = T5[:3, :3] @ WRIST_CAM_OFFSET + T5[:3, 3]
+    cells |= footprint(grid, cam[None, :], int(np.ceil(WRIST_CAM_RADIUS / grid.cell)))
+    return cells
+
+
+def save(view, cap_dir: str, name: str = GRID_FILE, mask_arm: bool = False) -> str:
+    """The merged height grid from a built grasp.lidar_view.View, next to a capture's plan.json. mask_arm=True (needs
+    pinocchio) clears the cells under the arm's own body at rest first (module docstring, 2026-12-18): leave it off
+    only where ArmModel can't be built (e.g. a test with no pinocchio)."""
+    fused = view.f["fused"].astype(np.float32)
+    if mask_arm:
+        shape = tuple(int(v) for v in view.shape)
+        cells = _arm_rest_cells(HeightGrid(view.lo, view.cell, shape, fused, view.n_t, view.d_t, view.lidar_ok))
+        if cells:
+            fused = fused.copy()
+            fused.flat[list(cells)] = np.nan
     out = os.path.join(cap_dir, name)
     np.savez_compressed(out, lo=view.lo, cell=view.cell, shape=np.asarray(view.shape, int),
-                        fused=view.f["fused"].astype(np.float32), n_t=view.n_t, d_t=view.d_t,
-                        lidar_ok=view.lidar_ok)
+                        fused=fused, n_t=view.n_t, d_t=view.d_t, lidar_ok=view.lidar_ok)
     return out
 
 

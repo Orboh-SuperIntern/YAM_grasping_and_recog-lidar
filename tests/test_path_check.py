@@ -98,6 +98,28 @@ class SaveLoadTest(unittest.TestCase):
 
 
 @unittest.skipUnless(HAVE_PIN, "pinocchio not installed")
+class ArmMaskTest(unittest.TestCase):
+    """2026-12-18: the arm's own gripper, in frame at GRASP_REST, must not be saved as a live obstacle."""
+
+    def view(self):
+        shape = (40, 40)
+        return types.SimpleNamespace(lo=np.array([-0.4, -0.4]), cell=0.02, shape=shape,
+                                     f={"fused": np.full(shape, 0.05)}, n_t=N, d_t=D, lidar_ok=True)
+
+    def test_mask_arm_clears_cells_under_the_resting_arm(self):
+        with tempfile.TemporaryDirectory() as d:
+            pc.save(self.view(), d, mask_arm=True)
+            g = pc.load(d)
+        self.assertTrue(np.any(np.isnan(g.fused)), "no cell was cleared under the resting arm")
+
+    def test_mask_arm_off_by_default_leaves_the_grid_untouched(self):
+        with tempfile.TemporaryDirectory() as d:
+            pc.save(self.view(), d)
+            g = pc.load(d)
+        self.assertFalse(np.any(np.isnan(g.fused)))
+
+
+@unittest.skipUnless(HAVE_PIN, "pinocchio not installed")
 class SweptObstacleTest(unittest.TestCase):
     """Against the real YamIK: an obstacle away from where the move is going blocks it; one at the destination
     itself (the grasp / touch target) does not."""

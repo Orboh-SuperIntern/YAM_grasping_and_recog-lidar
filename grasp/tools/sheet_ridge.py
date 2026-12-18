@@ -332,7 +332,7 @@ def main(argv=None) -> int:
             ref = {"points": rz["points"], "gravity": rz["gravity"] if "gravity" in rz.files else None}
     view = lv.build(depth, K, T_bc, lidar, calib, ref, lp.load_last_good() if lidar is not None else None)
     print("[sheet-ridge] " + " / ".join(view.pose.lines()), flush=True)
-    path_check.save(view, d)
+    path_check.save(view, d, mask_arm=True)
     if a.lidar == "on" and not view.lidar_ok:
         print("[sheet-ridge] --lidar on, but the LiDAR cannot be used: " + "; ".join(view.pose.tried), flush=True)
         return LIDAR_FAILED
