@@ -1,0 +1,1030 @@
+<?xml version="1.0" encoding="utf-8" standalone="no"?>
+<!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN"
+  "http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd">
+<svg xmlns:xlink="http://www.w3.org/1999/xlink" width="2304pt" height="914.4pt" viewBox="0 0 2304 914.4" xmlns="http://www.w3.org/2000/svg" version="1.1">
+ <metadata>
+  <rdf:RDF xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:cc="http://creativecommons.org/ns#" xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+   <cc:Work>
+    <dc:type rdf:resource="http://purl.org/dc/dcmitype/StillImage"/>
+    <dc:date>2026-12-18T12:09:16.974578</dc:date>
+    <dc:format>image/svg+xml</dc:format>
+    <dc:creator>
+     <cc:Agent>
+      <dc:title>Matplotlib v3.10.9, https://matplotlib.org/</dc:title>
+     </cc:Agent>
+    </dc:creator>
+   </cc:Work>
+  </rdf:RDF>
+ </metadata>
+ <defs>
+  <style type="text/css">*{stroke-linejoin: round; stroke-linecap: butt}</style>
+ </defs>
+ <g id="figure_1">
+  <g id="patch_1">
+   <path d="M 0 914.4 
+L 2304 914.4 
+L 2304 0 
+L 0 0 
+z
+" style="fill: #ffffff"/>
+  </g>
+  <g id="axes_1">
+   <g id="patch_2">
+    <path d="M 64.8 122.4 
+L 2239.2 122.4 
+Q 2246.4 122.4 2246.4 129.6 
+L 2246.4 159.84 
+Q 2246.4 167.04 2239.2 167.04 
+L 64.8 167.04 
+Q 57.6 167.04 57.6 159.84 
+L 57.6 129.6 
+Q 57.6 122.4 64.8 122.4 
+z
+" clip-path="url(#p109667c617)" style="fill: #f7f8fa; stroke: #cfd4da; stroke-width: 1.5; stroke-linejoin: miter"/>
+   </g>
+   <g id="patch_3">
+    <path d="M 146.16 134.64 
+L 187.92 134.64 
+L 187.92 156.24 
+L 146.16 156.24 
+z
+" clip-path="url(#p109667c617)" style="fill: #e6f3ea; stroke: #3d8a5a; stroke-width: 2.5; stroke-linejoin: miter"/>
+   </g>
+   <g id="patch_4">
+    <path d="M 269.37 134.64 
+L 311.13 134.64 
+L 311.13 156.24 
+L 269.37 156.24 
+z
+" clip-path="url(#p109667c617)" style="fill: #fdf1d8; stroke: #c98a2b; stroke-width: 2.5; stroke-linejoin: miter"/>
+   </g>
+   <g id="patch_5">
+    <path d="M 462.78 134.64 
+L 504.54 134.64 
+L 504.54 156.24 
+L 462.78 156.24 
+z
+" clip-path="url(#p109667c617)" style="fill: #eaf0fb; stroke-dasharray: 9.25,4; stroke-dashoffset: 0; stroke: #5b7fc4; stroke-width: 2.5; stroke-linejoin: miter"/>
+   </g>
+   <g id="patch_6">
+    <path d="M 610.47 134.64 
+L 632.07 134.64 
+Q 642.15 134.64 642.15 144.72 
+L 642.15 146.16 
+Q 642.15 156.24 632.07 156.24 
+L 610.47 156.24 
+Q 600.39 156.24 600.39 146.16 
+L 600.39 144.72 
+Q 600.39 134.64 610.47 134.64 
+z
+" clip-path="url(#p109667c617)" style="fill: #ffffff; stroke: #6a3fb0; stroke-width: 3; stroke-linejoin: miter"/>
+   </g>
+   <g id="patch_7">
+    <path d="M 603.99 138.24 
+L 608.31 138.24 
+L 608.31 152.64 
+L 603.99 152.64 
+z
+" clip-path="url(#p109667c617)" style="fill: #6a3fb0"/>
+   </g>
+   <g id="patch_8">
+    <path d="M 1006.92 134.64 
+L 1048.68 134.64 
+L 1048.68 156.24 
+L 1006.92 156.24 
+z
+" clip-path="url(#p109667c617)" style="fill: #ffffff; stroke: #2f3a4a; stroke-width: 2.5; stroke-linejoin: miter"/>
+   </g>
+   <g id="patch_9">
+    <path d="M 1361.88 134.64 
+L 1403.64 134.64 
+L 1403.64 156.24 
+L 1361.88 156.24 
+z
+" clip-path="url(#p109667c617)" style="fill: #fdeeee; stroke-dasharray: 6.66,2.88; stroke-dashoffset: 0; stroke: #d04040; stroke-width: 1.8; stroke-linejoin: miter"/>
+   </g>
+   <g id="patch_10">
+    <path d="M 57.6 194.4 
+L 460.8 194.4 
+L 460.8 349.2 
+L 57.6 349.2 
+z
+" clip-path="url(#p109667c617)" style="fill: #e6f3ea; stroke: #3d8a5a; stroke-width: 3.2; stroke-linejoin: miter"/>
+   </g>
+   <g id="patch_11">
+    <path d="M 87.12 205.92 
+L 123.57 205.92 
+Q 134.37 205.92 134.37 216.72 
+L 134.37 216.72 
+Q 134.37 227.52 123.57 227.52 
+L 87.12 227.52 
+Q 76.32 227.52 76.32 216.72 
+L 76.32 216.72 
+Q 76.32 205.92 87.12 205.92 
+z
+" clip-path="url(#p109667c617)" style="fill: #3d8a5a; stroke: #3d8a5a; stroke-width: 2; stroke-linejoin: miter"/>
+   </g>
+   <g id="patch_12">
+    <path d="M 150.93 205.92 
+L 193.23 205.92 
+Q 204.03 205.92 204.03 216.72 
+L 204.03 216.72 
+Q 204.03 227.52 193.23 227.52 
+L 150.93 227.52 
+Q 140.13 227.52 140.13 216.72 
+L 140.13 216.72 
+Q 140.13 205.92 150.93 205.92 
+z
+" clip-path="url(#p109667c617)" style="fill: #ffffff; stroke: #6b7480; stroke-width: 2; stroke-linejoin: miter"/>
+   </g>
+   <g id="patch_13">
+    <path d="M 504 194.4 
+L 907.2 194.4 
+L 907.2 349.2 
+L 504 349.2 
+z
+" clip-path="url(#p109667c617)" style="fill: #e6f3ea; stroke: #3d8a5a; stroke-width: 3.2; stroke-linejoin: miter"/>
+   </g>
+   <g id="patch_14">
+    <path d="M 533.52 205.92 
+L 569.97 205.92 
+Q 580.77 205.92 580.77 216.72 
+L 580.77 216.72 
+Q 580.77 227.52 569.97 227.52 
+L 533.52 227.52 
+Q 522.72 227.52 522.72 216.72 
+L 522.72 216.72 
+Q 522.72 205.92 533.52 205.92 
+z
+" clip-path="url(#p109667c617)" style="fill: #3d8a5a; stroke: #3d8a5a; stroke-width: 2; stroke-linejoin: miter"/>
+   </g>
+   <g id="patch_15">
+    <path d="M 597.33 205.92 
+L 639.63 205.92 
+Q 650.43 205.92 650.43 216.72 
+L 650.43 216.72 
+Q 650.43 227.52 639.63 227.52 
+L 597.33 227.52 
+Q 586.53 227.52 586.53 216.72 
+L 586.53 216.72 
+Q 586.53 205.92 597.33 205.92 
+z
+" clip-path="url(#p109667c617)" style="fill: #ffffff; stroke: #6b7480; stroke-width: 2; stroke-linejoin: miter"/>
+   </g>
+   <g id="patch_16">
+    <path d="M 666.99 205.92 
+L 719.82 205.92 
+Q 730.62 205.92 730.62 216.72 
+L 730.62 216.72 
+Q 730.62 227.52 719.82 227.52 
+L 666.99 227.52 
+Q 656.19 227.52 656.19 216.72 
+L 656.19 216.72 
+Q 656.19 205.92 666.99 205.92 
+z
+" clip-path="url(#p109667c617)" style="fill: #ffffff; stroke: #6b7480; stroke-width: 2; stroke-linejoin: miter"/>
+   </g>
+   <g id="patch_17">
+    <path d="M 950.4 194.4 
+L 1353.6 194.4 
+L 1353.6 349.2 
+L 950.4 349.2 
+z
+" clip-path="url(#p109667c617)" style="fill: #e6f3ea; stroke: #3d8a5a; stroke-width: 3.2; stroke-linejoin: miter"/>
+   </g>
+   <g id="patch_18">
+    <path d="M 979.92 205.92 
+L 1016.37 205.92 
+Q 1027.17 205.92 1027.17 216.72 
+L 1027.17 216.72 
+Q 1027.17 227.52 1016.37 227.52 
+L 979.92 227.52 
+Q 969.12 227.52 969.12 216.72 
+L 969.12 216.72 
+Q 969.12 205.92 979.92 205.92 
+z
+" clip-path="url(#p109667c617)" style="fill: #3d8a5a; stroke: #3d8a5a; stroke-width: 2; stroke-linejoin: miter"/>
+   </g>
+   <g id="patch_19">
+    <path d="M 1043.73 205.92 
+L 1137.69 205.92 
+Q 1148.49 205.92 1148.49 216.72 
+L 1148.49 216.72 
+Q 1148.49 227.52 1137.69 227.52 
+L 1043.73 227.52 
+Q 1032.93 227.52 1032.93 216.72 
+L 1032.93 216.72 
+Q 1032.93 205.92 1043.73 205.92 
+z
+" clip-path="url(#p109667c617)" style="fill: #ffffff; stroke: #6b7480; stroke-width: 2; stroke-linejoin: miter"/>
+   </g>
+   <g id="patch_20">
+    <path d="M 1396.8 194.4 
+L 1800 194.4 
+L 1800 349.2 
+L 1396.8 349.2 
+z
+" clip-path="url(#p109667c617)" style="fill: #e6f3ea; stroke: #3d8a5a; stroke-width: 3.2; stroke-linejoin: miter"/>
+   </g>
+   <g id="patch_21">
+    <path d="M 1426.32 205.92 
+L 1462.77 205.92 
+Q 1473.57 205.92 1473.57 216.72 
+L 1473.57 216.72 
+Q 1473.57 227.52 1462.77 227.52 
+L 1426.32 227.52 
+Q 1415.52 227.52 1415.52 216.72 
+L 1415.52 216.72 
+Q 1415.52 205.92 1426.32 205.92 
+z
+" clip-path="url(#p109667c617)" style="fill: #3d8a5a; stroke: #3d8a5a; stroke-width: 2; stroke-linejoin: miter"/>
+   </g>
+   <g id="patch_22">
+    <path d="M 1490.13 205.92 
+L 1584.09 205.92 
+Q 1594.89 205.92 1594.89 216.72 
+L 1594.89 216.72 
+Q 1594.89 227.52 1584.09 227.52 
+L 1490.13 227.52 
+Q 1479.33 227.52 1479.33 216.72 
+L 1479.33 216.72 
+Q 1479.33 205.92 1490.13 205.92 
+z
+" clip-path="url(#p109667c617)" style="fill: #ffffff; stroke: #6b7480; stroke-width: 2; stroke-linejoin: miter"/>
+   </g>
+   <g id="patch_23">
+    <path d="M 1843.2 194.4 
+L 2246.4 194.4 
+L 2246.4 349.2 
+L 1843.2 349.2 
+z
+" clip-path="url(#p109667c617)" style="fill: #e6f3ea; stroke: #3d8a5a; stroke-width: 3.2; stroke-linejoin: miter"/>
+   </g>
+   <g id="patch_24">
+    <path d="M 1872.72 205.92 
+L 1909.17 205.92 
+Q 1919.97 205.92 1919.97 216.72 
+L 1919.97 216.72 
+Q 1919.97 227.52 1909.17 227.52 
+L 1872.72 227.52 
+Q 1861.92 227.52 1861.92 216.72 
+L 1861.92 216.72 
+Q 1861.92 205.92 1872.72 205.92 
+z
+" clip-path="url(#p109667c617)" style="fill: #3d8a5a; stroke: #3d8a5a; stroke-width: 2; stroke-linejoin: miter"/>
+   </g>
+   <g id="patch_25">
+    <path d="M 1936.53 205.92 
+L 2030.49 205.92 
+Q 2041.29 205.92 2041.29 216.72 
+L 2041.29 216.72 
+Q 2041.29 227.52 2030.49 227.52 
+L 1936.53 227.52 
+Q 1925.73 227.52 1925.73 216.72 
+L 1925.73 216.72 
+Q 1925.73 205.92 1936.53 205.92 
+z
+" clip-path="url(#p109667c617)" style="fill: #ffffff; stroke: #6b7480; stroke-width: 2; stroke-linejoin: miter"/>
+   </g>
+   <g id="patch_26">
+    <path d="M 460.8 273.6 
+Q 482.4 273.6 500.422291 273.6 
+" clip-path="url(#p109667c617)" style="fill: none; stroke: #2f3a4a; stroke-width: 3.2; stroke-linecap: round"/>
+    <path d="M 489.222291 268 
+L 500.422291 273.6 
+L 489.222291 279.2 
+z
+" clip-path="url(#p109667c617)" style="fill: #2f3a4a; stroke: #2f3a4a; stroke-width: 3.2; stroke-linecap: round"/>
+   </g>
+   <g id="patch_27">
+    <path d="M 907.2 273.6 
+Q 928.8 273.6 946.822291 273.6 
+" clip-path="url(#p109667c617)" style="fill: none; stroke: #2f3a4a; stroke-width: 3.2; stroke-linecap: round"/>
+    <path d="M 935.622291 268 
+L 946.822291 273.6 
+L 935.622291 279.2 
+z
+" clip-path="url(#p109667c617)" style="fill: #2f3a4a; stroke: #2f3a4a; stroke-width: 3.2; stroke-linecap: round"/>
+   </g>
+   <g id="patch_28">
+    <path d="M 1353.6 273.6 
+Q 1375.2 273.6 1393.222291 273.6 
+" clip-path="url(#p109667c617)" style="fill: none; stroke: #2f3a4a; stroke-width: 3.2; stroke-linecap: round"/>
+    <path d="M 1382.022291 268 
+L 1393.222291 273.6 
+L 1382.022291 279.2 
+z
+" clip-path="url(#p109667c617)" style="fill: #2f3a4a; stroke: #2f3a4a; stroke-width: 3.2; stroke-linecap: round"/>
+   </g>
+   <g id="patch_29">
+    <path d="M 1800 273.6 
+Q 1821.6 273.6 1839.622291 273.6 
+" clip-path="url(#p109667c617)" style="fill: none; stroke: #2f3a4a; stroke-width: 3.2; stroke-linecap: round"/>
+    <path d="M 1828.422291 268 
+L 1839.622291 273.6 
+L 1828.422291 279.2 
+z
+" clip-path="url(#p109667c617)" style="fill: #2f3a4a; stroke: #2f3a4a; stroke-width: 3.2; stroke-linecap: round"/>
+   </g>
+   <g id="patch_30">
+    <path d="M 57.6 410.4 
+L 907.2 410.4 
+L 907.2 590.4 
+L 57.6 590.4 
+z
+" clip-path="url(#p109667c617)" style="fill: #e6f3ea; stroke: #3d8a5a; stroke-width: 3.2; stroke-linejoin: miter"/>
+   </g>
+   <g id="patch_31">
+    <path d="M 87.12 421.92 
+L 123.57 421.92 
+Q 134.37 421.92 134.37 432.72 
+L 134.37 432.72 
+Q 134.37 443.52 123.57 443.52 
+L 87.12 443.52 
+Q 76.32 443.52 76.32 432.72 
+L 76.32 432.72 
+Q 76.32 421.92 87.12 421.92 
+z
+" clip-path="url(#p109667c617)" style="fill: #3d8a5a; stroke: #3d8a5a; stroke-width: 2; stroke-linejoin: miter"/>
+   </g>
+   <g id="patch_32">
+    <path d="M 150.93 421.92 
+L 244.89 421.92 
+Q 255.69 421.92 255.69 432.72 
+L 255.69 432.72 
+Q 255.69 443.52 244.89 443.52 
+L 150.93 443.52 
+Q 140.13 443.52 140.13 432.72 
+L 140.13 432.72 
+Q 140.13 421.92 150.93 421.92 
+z
+" clip-path="url(#p109667c617)" style="fill: #ffffff; stroke: #6b7480; stroke-width: 2; stroke-linejoin: miter"/>
+   </g>
+   <g id="patch_33">
+    <path d="M 950.4 410.4 
+L 1353.6 410.4 
+L 1353.6 590.4 
+L 950.4 590.4 
+z
+" clip-path="url(#p109667c617)" style="fill: #e6f3ea; stroke: #3d8a5a; stroke-width: 3.2; stroke-linejoin: miter"/>
+   </g>
+   <g id="patch_34">
+    <path d="M 979.92 421.92 
+L 1016.37 421.92 
+Q 1027.17 421.92 1027.17 432.72 
+L 1027.17 432.72 
+Q 1027.17 443.52 1016.37 443.52 
+L 979.92 443.52 
+Q 969.12 443.52 969.12 432.72 
+L 969.12 432.72 
+Q 969.12 421.92 979.92 421.92 
+z
+" clip-path="url(#p109667c617)" style="fill: #3d8a5a; stroke: #3d8a5a; stroke-width: 2; stroke-linejoin: miter"/>
+   </g>
+   <g id="patch_35">
+    <path d="M 1043.73 421.92 
+L 1086.03 421.92 
+Q 1096.83 421.92 1096.83 432.72 
+L 1096.83 432.72 
+Q 1096.83 443.52 1086.03 443.52 
+L 1043.73 443.52 
+Q 1032.93 443.52 1032.93 432.72 
+L 1032.93 432.72 
+Q 1032.93 421.92 1043.73 421.92 
+z
+" clip-path="url(#p109667c617)" style="fill: #ffffff; stroke: #6b7480; stroke-width: 2; stroke-linejoin: miter"/>
+   </g>
+   <g id="patch_36">
+    <path d="M 1396.8 410.4 
+L 1800 410.4 
+L 1800 590.4 
+L 1396.8 590.4 
+z
+" clip-path="url(#p109667c617)" style="fill: #e6f3ea; stroke: #3d8a5a; stroke-width: 3.2; stroke-linejoin: miter"/>
+   </g>
+   <g id="patch_37">
+    <path d="M 1426.32 421.92 
+L 1462.77 421.92 
+Q 1473.57 421.92 1473.57 432.72 
+L 1473.57 432.72 
+Q 1473.57 443.52 1462.77 443.52 
+L 1426.32 443.52 
+Q 1415.52 443.52 1415.52 432.72 
+L 1415.52 432.72 
+Q 1415.52 421.92 1426.32 421.92 
+z
+" clip-path="url(#p109667c617)" style="fill: #3d8a5a; stroke: #3d8a5a; stroke-width: 2; stroke-linejoin: miter"/>
+   </g>
+   <g id="patch_38">
+    <path d="M 1490.13 421.92 
+L 1584.09 421.92 
+Q 1594.89 421.92 1594.89 432.72 
+L 1594.89 432.72 
+Q 1594.89 443.52 1584.09 443.52 
+L 1490.13 443.52 
+Q 1479.33 443.52 1479.33 432.72 
+L 1479.33 432.72 
+Q 1479.33 421.92 1490.13 421.92 
+z
+" clip-path="url(#p109667c617)" style="fill: #ffffff; stroke: #6b7480; stroke-width: 2; stroke-linejoin: miter"/>
+   </g>
+   <g id="patch_39">
+    <path d="M 1843.2 410.4 
+L 2246.4 410.4 
+L 2246.4 590.4 
+L 1843.2 590.4 
+z
+" clip-path="url(#p109667c617)" style="fill: #e6f3ea; stroke: #3d8a5a; stroke-width: 3.2; stroke-linejoin: miter"/>
+   </g>
+   <g id="patch_40">
+    <path d="M 1872.72 421.92 
+L 1909.17 421.92 
+Q 1919.97 421.92 1919.97 432.72 
+L 1919.97 432.72 
+Q 1919.97 443.52 1909.17 443.52 
+L 1872.72 443.52 
+Q 1861.92 443.52 1861.92 432.72 
+L 1861.92 432.72 
+Q 1861.92 421.92 1872.72 421.92 
+z
+" clip-path="url(#p109667c617)" style="fill: #3d8a5a; stroke: #3d8a5a; stroke-width: 2; stroke-linejoin: miter"/>
+   </g>
+   <g id="patch_41">
+    <path d="M 1936.53 421.92 
+L 2030.49 421.92 
+Q 2041.29 421.92 2041.29 432.72 
+L 2041.29 432.72 
+Q 2041.29 443.52 2030.49 443.52 
+L 1936.53 443.52 
+Q 1925.73 443.52 1925.73 432.72 
+L 1925.73 432.72 
+Q 1925.73 421.92 1936.53 421.92 
+z
+" clip-path="url(#p109667c617)" style="fill: #ffffff; stroke: #6b7480; stroke-width: 2; stroke-linejoin: miter"/>
+   </g>
+   <g id="patch_43">
+    <path d="M 57.6 662.4 
+L 460.8 662.4 
+L 460.8 842.4 
+L 57.6 842.4 
+z
+" clip-path="url(#p109667c617)" style="fill: #fdf1d8; stroke: #c98a2b; stroke-width: 3.2; stroke-linejoin: miter"/>
+   </g>
+   <g id="patch_44">
+    <path d="M 87.12 673.92 
+L 188.37 673.92 
+Q 199.17 673.92 199.17 684.72 
+L 199.17 684.72 
+Q 199.17 695.52 188.37 695.52 
+L 87.12 695.52 
+Q 76.32 695.52 76.32 684.72 
+L 76.32 684.72 
+Q 76.32 673.92 87.12 673.92 
+z
+" clip-path="url(#p109667c617)" style="fill: #b97a1f; stroke: #b97a1f; stroke-width: 2; stroke-linejoin: miter"/>
+   </g>
+   <g id="patch_45">
+    <path d="M 215.73 673.92 
+L 309.69 673.92 
+Q 320.49 673.92 320.49 684.72 
+L 320.49 684.72 
+Q 320.49 695.52 309.69 695.52 
+L 215.73 695.52 
+Q 204.93 695.52 204.93 684.72 
+L 204.93 684.72 
+Q 204.93 673.92 215.73 673.92 
+z
+" clip-path="url(#p109667c617)" style="fill: #ffffff; stroke: #6b7480; stroke-width: 2; stroke-linejoin: miter"/>
+   </g>
+   <g id="patch_46">
+    <path d="M 504 662.4 
+L 1353.6 662.4 
+L 1353.6 842.4 
+L 504 842.4 
+z
+" clip-path="url(#p109667c617)" style="fill: #e6f3ea; stroke: #3d8a5a; stroke-width: 3.2; stroke-linejoin: miter"/>
+   </g>
+   <g id="patch_47">
+    <path d="M 533.52 673.92 
+L 569.97 673.92 
+Q 580.77 673.92 580.77 684.72 
+L 580.77 684.72 
+Q 580.77 695.52 569.97 695.52 
+L 533.52 695.52 
+Q 522.72 695.52 522.72 684.72 
+L 522.72 684.72 
+Q 522.72 673.92 533.52 673.92 
+z
+" clip-path="url(#p109667c617)" style="fill: #3d8a5a; stroke: #3d8a5a; stroke-width: 2; stroke-linejoin: miter"/>
+   </g>
+   <g id="patch_48">
+    <path d="M 597.33 673.92 
+L 691.29 673.92 
+Q 702.09 673.92 702.09 684.72 
+L 702.09 684.72 
+Q 702.09 695.52 691.29 695.52 
+L 597.33 695.52 
+Q 586.53 695.52 586.53 684.72 
+L 586.53 684.72 
+Q 586.53 673.92 597.33 673.92 
+z
+" clip-path="url(#p109667c617)" style="fill: #ffffff; stroke: #6b7480; stroke-width: 2; stroke-linejoin: miter"/>
+   </g>
+   <g id="patch_49">
+    <path d="M 1396.8 662.4 
+L 2246.4 662.4 
+L 2246.4 842.4 
+L 1396.8 842.4 
+z
+" clip-path="url(#p109667c617)" style="fill: #e6f3ea; stroke: #3d8a5a; stroke-width: 3.2; stroke-linejoin: miter"/>
+   </g>
+   <g id="patch_50">
+    <path d="M 1426.32 673.92 
+L 1462.77 673.92 
+Q 1473.57 673.92 1473.57 684.72 
+L 1473.57 684.72 
+Q 1473.57 695.52 1462.77 695.52 
+L 1426.32 695.52 
+Q 1415.52 695.52 1415.52 684.72 
+L 1415.52 684.72 
+Q 1415.52 673.92 1426.32 673.92 
+z
+" clip-path="url(#p109667c617)" style="fill: #3d8a5a; stroke: #3d8a5a; stroke-width: 2; stroke-linejoin: miter"/>
+   </g>
+   <g id="patch_51">
+    <path d="M 1490.13 673.92 
+L 1584.09 673.92 
+Q 1594.89 673.92 1594.89 684.72 
+L 1594.89 684.72 
+Q 1594.89 695.52 1584.09 695.52 
+L 1490.13 695.52 
+Q 1479.33 695.52 1479.33 684.72 
+L 1479.33 684.72 
+Q 1479.33 673.92 1490.13 673.92 
+z
+" clip-path="url(#p109667c617)" style="fill: #ffffff; stroke: #6b7480; stroke-width: 2; stroke-linejoin: miter"/>
+   </g>
+   <g id="patch_52">
+    <path d="M 684 407.52 
+Q 471.6 379.8 262.747624 352.542995 
+" clip-path="url(#p109667c617)" style="fill: none; stroke-dasharray: 11.84,5.12; stroke-dashoffset: 0; stroke: #2f3a4a; stroke-width: 3.2; stroke-linecap: round"/>
+    <path d="M 273.128742 359.545308 
+L 262.747624 352.542995 
+L 274.578145 348.439489 
+z
+" clip-path="url(#p109667c617)" style="fill: #2f3a4a; stroke-dasharray: 11.84,5.12; stroke-dashoffset: 0; stroke: #2f3a4a; stroke-width: 3.2; stroke-linecap: round"/>
+   </g>
+   <g id="patch_53">
+    <path d="M 698.4 407.52 
+Q 925.2 379.8 1148.448718 352.514046 
+" clip-path="url(#p109667c617)" style="fill: none; stroke-dasharray: 11.84,5.12; stroke-dashoffset: 0; stroke: #2f3a4a; stroke-width: 3.2; stroke-linecap: round"/>
+    <path d="M 1136.652058 348.314188 
+L 1148.448718 352.514046 
+L 1138.010835 359.431459 
+z
+" clip-path="url(#p109667c617)" style="fill: #2f3a4a; stroke-dasharray: 11.84,5.12; stroke-dashoffset: 0; stroke: #2f3a4a; stroke-width: 3.2; stroke-linecap: round"/>
+   </g>
+   <g id="patch_54">
+    <path d="M 2044.8 349.2 
+Q 2044.8 379.8 2044.8 406.822291 
+" clip-path="url(#p109667c617)" style="fill: none; stroke: #2f3a4a; stroke-width: 3.2; stroke-linecap: round"/>
+    <path d="M 2050.4 395.622291 
+L 2044.8 406.822291 
+L 2039.2 395.622291 
+z
+" clip-path="url(#p109667c617)" style="fill: #2f3a4a; stroke: #2f3a4a; stroke-width: 3.2; stroke-linecap: round"/>
+   </g>
+   <g id="patch_55">
+    <path d="M 1353.6 500.4 
+Q 1375.2 500.4 1393.222291 500.4 
+" clip-path="url(#p109667c617)" style="fill: none; stroke: #2f3a4a; stroke-width: 3.2; stroke-linecap: round"/>
+    <path d="M 1382.022291 494.8 
+L 1393.222291 500.4 
+L 1382.022291 506 
+z
+" clip-path="url(#p109667c617)" style="fill: #2f3a4a; stroke: #2f3a4a; stroke-width: 3.2; stroke-linecap: round"/>
+   </g>
+   <g id="patch_56">
+    <path d="M 1800 500.4 
+Q 1821.6 500.4 1839.622291 500.4 
+" clip-path="url(#p109667c617)" style="fill: none; stroke: #2f3a4a; stroke-width: 3.2; stroke-linecap: round"/>
+    <path d="M 1828.422291 494.8 
+L 1839.622291 500.4 
+L 1828.422291 506 
+z
+" clip-path="url(#p109667c617)" style="fill: #2f3a4a; stroke: #2f3a4a; stroke-width: 3.2; stroke-linecap: round"/>
+   </g>
+   <g id="patch_57">
+    <path d="M 1166.4 630 
+Q 1166.4 646.2 1166.4 659.045898 
+" clip-path="url(#p109667c617)" style="fill: none; stroke: #2f3a4a; stroke-width: 3; stroke-linecap: round"/>
+    <path d="M 1172 647.845898 
+L 1166.4 659.045898 
+L 1160.8 647.845898 
+z
+" clip-path="url(#p109667c617)" style="fill: #2f3a4a; stroke: #2f3a4a; stroke-width: 3; stroke-linecap: round"/>
+   </g>
+   <g id="patch_58">
+    <path d="M 1036.8 590.4 
+Q 1036.8 626.4 1036.8 658.822291 
+" clip-path="url(#p109667c617)" style="fill: none; stroke: #2f3a4a; stroke-width: 3.2; stroke-linecap: round"/>
+    <path d="M 1042.4 647.622291 
+L 1036.8 658.822291 
+L 1031.2 647.622291 
+z
+" clip-path="url(#p109667c617)" style="fill: #2f3a4a; stroke: #2f3a4a; stroke-width: 3.2; stroke-linecap: round"/>
+   </g>
+   <g id="patch_59">
+    <path d="M 1353.6 752.4 
+Q 1375.2 752.4 1393.222291 752.4 
+" clip-path="url(#p109667c617)" style="fill: none; stroke: #2f3a4a; stroke-width: 3.2; stroke-linecap: round"/>
+    <path d="M 1382.022291 746.8 
+L 1393.222291 752.4 
+L 1382.022291 758 
+z
+" clip-path="url(#p109667c617)" style="fill: #2f3a4a; stroke: #2f3a4a; stroke-width: 3.2; stroke-linecap: round"/>
+   </g>
+   <g id="line2d_1">
+    <path d="M 57.6 106.56 
+L 2246.4 106.56 
+" clip-path="url(#p109667c617)" style="fill: none; stroke: #cfd4da; stroke-width: 2; stroke-linecap: square"/>
+   </g>
+   <g id="line2d_2">
+    <path d="M 2044.8 590.4 
+L 2044.8 630 
+L 1166.4 630 
+L 1166.4 662.4 
+" clip-path="url(#p109667c617)" style="fill: none; stroke: #2f3a4a; stroke-width: 3; stroke-linecap: square"/>
+   </g>
+   <g id="text_1">
+    <text style="font-weight: 700; font-size: 36px; font-family: 'DejaVu Sans'; text-anchor: start; fill: #2f3a4a" x="57.6" y="61.914375" transform="rotate(-0 57.6 61.914375)">Figure 2   LiDAR in the station: RS-Airy → Orin → merged camera + LiDAR view</text>
+   </g>
+   <g id="text_2">
+    <text style="font-size: 17px; font-family: 'DejaVu Sans'; text-anchor: start; fill: #5b6573" x="57.6" y="93.557344" transform="rotate(-0 57.6 93.557344)">Redrawn from the 12-08 / 12-10 LiDAR pages (setup O1–O7, calibration P1, merged view P2, ridge picker P3) and the code in grasp/lidar*.py. Moves nothing: the LiDAR only feeds perception.</text>
+   </g>
+   <g id="text_3">
+    <text style="font-weight: 700; font-size: 15px; font-family: 'DejaVu Sans'; text-anchor: start; fill: #2f3a4a" x="77.76" y="148.800469" transform="rotate(-0 77.76 148.800469)">Legend</text>
+   </g>
+   <g id="text_4">
+    <text style="font-size: 14.5px; font-family: 'DejaVu Sans'; text-anchor: start; fill: #2f3a4a" x="196.56" y="148.721094" transform="rotate(-0 196.56 148.721094)">In use</text>
+   </g>
+   <g id="text_5">
+    <text style="font-size: 14.5px; font-family: 'DejaVu Sans'; text-anchor: start; fill: #2f3a4a" x="319.77" y="148.721094" transform="rotate(-0 319.77 148.721094)">In development</text>
+   </g>
+   <g id="text_6">
+    <text style="font-size: 14.5px; font-family: 'DejaVu Sans'; text-anchor: start; fill: #2f3a4a" x="513.18" y="148.721094" transform="rotate(-0 513.18 148.721094)">Planned</text>
+   </g>
+   <g id="text_7">
+    <text style="font-size: 14.5px; font-family: 'DejaVu Sans'; text-anchor: start; fill: #2f3a4a" x="650.79" y="148.721094" transform="rotate(-0 650.79 148.721094)">NN (neural network: rounded + purple band)</text>
+   </g>
+   <g id="text_8">
+    <text style="font-size: 14.5px; font-family: 'DejaVu Sans'; text-anchor: start; fill: #2f3a4a" x="1057.32" y="148.721094" transform="rotate(-0 1057.32 148.721094)">Classic robot control / sensor (square)</text>
+   </g>
+   <g id="text_9">
+    <text style="font-size: 14.5px; font-family: 'DejaVu Sans'; text-anchor: start; fill: #d04040" x="1412.28" y="148.721094" transform="rotate(-0 1412.28 148.721094)">Not yet verified</text>
+   </g>
+   <g id="text_10">
+    <text style="font-weight: 700; font-size: 12px; font-family: 'DejaVu Sans'; text-anchor: middle; fill: #ffffff" x="105.345" y="220.03125" transform="rotate(-0 105.345 220.03125)">In use</text>
+   </g>
+   <g id="text_11">
+    <text style="font-weight: 700; font-size: 12px; font-family: 'DejaVu Sans'; text-anchor: middle; fill: #6b7480" x="172.08" y="220.03125" transform="rotate(-0 172.08 220.03125)">Sensor</text>
+   </g>
+   <g id="text_12">
+    <text style="font-weight: 700; font-size: 19px; font-family: 'DejaVu Sans'; text-anchor: start; fill: #2f3a4a" x="76.32" y="249.157031" transform="rotate(-0 76.32 249.157031)">RoboSense RS-Airy + IMU</text>
+   </g>
+   <g id="text_13">
+    <text style="font-size: 13.5px; font-family: 'DejaVu Sans'; text-anchor: start; fill: #2f3a4a" x="76.32" y="270.897891" transform="rotate(-0 76.32 270.897891)">Hemispherical 3D LiDAR, own power supply</text>
+   </g>
+   <g id="text_14">
+    <text style="font-size: 13.5px; font-family: 'DejaVu Sans'; text-anchor: start; fill: #2f3a4a" x="76.32" y="288.897891" transform="rotate(-0 76.32 288.897891)">In a low box at the near-right corner of the table</text>
+   </g>
+   <g id="text_15">
+    <text style="font-size: 13.5px; font-family: 'DejaVu Sans'; text-anchor: start; fill: #2f3a4a" x="76.32" y="306.897891" transform="rotate(-0 76.32 306.897891)">Serial 3009BFDB0259 · IP 192.168.1.200</text>
+   </g>
+   <g id="text_16">
+    <text style="font-size: 13.5px; font-family: 'DejaVu Sans'; text-anchor: start; fill: #2f3a4a" x="76.32" y="324.897891" transform="rotate(-0 76.32 324.897891)">IMU 200/s gives gravity ("up") for every scan</text>
+   </g>
+   <g id="text_17">
+    <text style="font-weight: 700; font-size: 12px; font-family: 'DejaVu Sans'; text-anchor: middle; fill: #ffffff" x="551.745" y="220.03125" transform="rotate(-0 551.745 220.03125)">In use</text>
+   </g>
+   <g id="text_18">
+    <text style="font-weight: 700; font-size: 12px; font-family: 'DejaVu Sans'; text-anchor: middle; fill: #6b7480" x="618.48" y="220.03125" transform="rotate(-0 618.48 220.03125)">Sensor</text>
+   </g>
+   <g id="text_19">
+    <text style="font-weight: 700; font-size: 12px; font-family: 'DejaVu Sans'; text-anchor: middle; fill: #6b7480" x="693.405" y="220.03125" transform="rotate(-0 693.405 220.03125)">Network</text>
+   </g>
+   <g id="text_20">
+    <text style="font-weight: 700; font-size: 19px; font-family: 'DejaVu Sans'; text-anchor: start; fill: #2f3a4a" x="522.72" y="249.157031" transform="rotate(-0 522.72 249.157031)">Ethernet to the Orin</text>
+   </g>
+   <g id="text_21">
+    <text style="font-size: 13.5px; font-family: 'DejaVu Sans'; text-anchor: start; fill: #2f3a4a" x="522.72" y="270.897891" transform="rotate(-0 522.72 270.897891)">Orin port end0, 100 Mbps, 192.168.1.102/24</text>
+   </g>
+   <g id="text_22">
+    <text style="font-size: 13.5px; font-family: 'DejaVu Sans'; text-anchor: start; fill: #2f3a4a" x="522.72" y="288.897891" transform="rotate(-0 522.72 288.897891)">NetworkManager profile 'airy' (no default route:</text>
+   </g>
+   <g id="text_23">
+    <text style="font-size: 13.5px; font-family: 'DejaVu Sans'; text-anchor: start; fill: #2f3a4a" x="522.72" y="306.897891" transform="rotate(-0 522.72 306.897891)">   internet stays on Wi-Fi)</text>
+   </g>
+   <g id="text_24">
+    <text style="font-size: 13.5px; font-family: 'DejaVu Sans'; text-anchor: start; fill: #2f3a4a" x="522.72" y="324.897891" transform="rotate(-0 522.72 324.897891)">Points UDP 6699 · IMU UDP 6688 · info UDP 7788</text>
+   </g>
+   <g id="text_25">
+    <text style="font-weight: 700; font-size: 12px; font-family: 'DejaVu Sans'; text-anchor: middle; fill: #ffffff" x="998.145" y="220.03125" transform="rotate(-0 998.145 220.03125)">In use</text>
+   </g>
+   <g id="text_26">
+    <text style="font-weight: 700; font-size: 12px; font-family: 'DejaVu Sans'; text-anchor: middle; fill: #6b7480" x="1090.71" y="220.03125" transform="rotate(-0 1090.71 220.03125)">Classic control</text>
+   </g>
+   <g id="text_27">
+    <text style="font-weight: 700; font-size: 19px; font-family: 'DejaVu Sans'; text-anchor: start; fill: #2f3a4a" x="969.12" y="249.157031" transform="rotate(-0 969.12 249.157031)">Driver: rslidar_sdk (ROS 2)</text>
+   </g>
+   <g id="text_28">
+    <text style="font-size: 13.5px; font-family: 'DejaVu Sans'; text-anchor: start; fill: #2f3a4a" x="969.12" y="270.897891" transform="rotate(-0 969.12 270.897891)">rslidar_sdk v1.5.20 on ROS 2 Jazzy + IMU converter</text>
+   </g>
+   <g id="text_29">
+    <text style="font-size: 13.5px; font-family: 'DejaVu Sans'; text-anchor: start; fill: #2f3a4a" x="969.12" y="288.897891" transform="rotate(-0 969.12 288.897891)">~/projects/rslidar_ws/start_lidar.sh</text>
+   </g>
+   <g id="text_30">
+    <text style="font-weight: 700; font-size: 13.5px; font-family: 'DejaVu Sans'; text-anchor: start; fill: #3d8a5a" x="969.12" y="306.897891" transform="rotate(-0 969.12 306.897891)">Out: </text>
+   </g>
+   <g id="text_31">
+    <text style="font-size: 13.5px; font-family: 'DejaVu Sans'; text-anchor: start; fill: #2f3a4a" x="1006.65" y="306.897891" transform="rotate(-0 1006.65 306.897891)">/rslidar_points (PointCloud2) + IMU   </text>
+   </g>
+   <g id="text_32">
+    <text style="font-size: 13.5px; font-family: 'DejaVu Sans'; text-anchor: start; fill: #2f3a4a" x="969.12" y="324.897891" transform="rotate(-0 969.12 324.897891)">Stamps in Orin time (LiDAR clock locked)</text>
+   </g>
+   <g id="text_33">
+    <text style="font-weight: 700; font-size: 12px; font-family: 'DejaVu Sans'; text-anchor: middle; fill: #ffffff" x="1444.545" y="220.03125" transform="rotate(-0 1444.545 220.03125)">In use</text>
+   </g>
+   <g id="text_34">
+    <text style="font-weight: 700; font-size: 12px; font-family: 'DejaVu Sans'; text-anchor: middle; fill: #6b7480" x="1537.11" y="220.03125" transform="rotate(-0 1537.11 220.03125)">Classic control</text>
+   </g>
+   <g id="text_35">
+    <text style="font-weight: 700; font-size: 19px; font-family: 'DejaVu Sans'; text-anchor: start; fill: #2f3a4a" x="1415.52" y="249.157031" transform="rotate(-0 1415.52 249.157031)">Snapshot server</text>
+   </g>
+   <g id="text_36">
+    <text style="font-size: 13.5px; font-family: 'DejaVu Sans'; text-anchor: start; fill: #2f3a4a" x="1415.52" y="270.897891" transform="rotate(-0 1415.52 270.897891)">grasp/tools/lidar_server.py (system python + ROS 2)</text>
+   </g>
+   <g id="text_37">
+    <text style="font-size: 13.5px; font-family: 'DejaVu Sans'; text-anchor: start; fill: #2f3a4a" x="1415.52" y="288.897891" transform="rotate(-0 1415.52 288.897891)">Keeps the last few seconds of scans (ScanBuffer)</text>
+   </g>
+   <g id="text_38">
+    <text style="font-size: 13.5px; font-family: 'DejaVu Sans'; text-anchor: start; fill: #2f3a4a" x="1415.52" y="306.897891" transform="rotate(-0 1415.52 306.897891)">ZMQ REQ/REP tcp://127.0.0.1:5562, msgpack</text>
+   </g>
+   <g id="text_39">
+    <text style="font-size: 13.5px; font-family: 'DejaVu Sans'; text-anchor: start; fill: #2f3a4a" x="1415.52" y="324.897891" transform="rotate(-0 1415.52 324.897891)">status / snapshot (merged scans + IMU gravity)</text>
+   </g>
+   <g id="text_40">
+    <text style="font-weight: 700; font-size: 12px; font-family: 'DejaVu Sans'; text-anchor: middle; fill: #ffffff" x="1890.945" y="220.03125" transform="rotate(-0 1890.945 220.03125)">In use</text>
+   </g>
+   <g id="text_41">
+    <text style="font-weight: 700; font-size: 12px; font-family: 'DejaVu Sans'; text-anchor: middle; fill: #6b7480" x="1983.51" y="220.03125" transform="rotate(-0 1983.51 220.03125)">Classic control</text>
+   </g>
+   <g id="text_42">
+    <text style="font-weight: 700; font-size: 19px; font-family: 'DejaVu Sans'; text-anchor: start; fill: #2f3a4a" x="1861.92" y="249.157031" transform="rotate(-0 1861.92 249.157031)">Client in the grasp code</text>
+   </g>
+   <g id="text_43">
+    <text style="font-size: 13.5px; font-family: 'DejaVu Sans'; text-anchor: start; fill: #2f3a4a" x="1861.92" y="270.897891" transform="rotate(-0 1861.92 270.897891)">grasp/lidar.py (recog venv, no ROS needed)</text>
+   </g>
+   <g id="text_44">
+    <text style="font-size: 13.5px; font-family: 'DejaVu Sans'; text-anchor: start; fill: #2f3a4a" x="1861.92" y="288.897891" transform="rotate(-0 1861.92 288.897891)">sheet_ridge.py --capture-to: one stand-camera frame</text>
+   </g>
+   <g id="text_45">
+    <text style="font-size: 13.5px; font-family: 'DejaVu Sans'; text-anchor: start; fill: #2f3a4a" x="1861.92" y="306.897891" transform="rotate(-0 1861.92 306.897891)">   + one LiDAR snapshot per round</text>
+   </g>
+   <g id="text_46">
+    <text style="font-size: 13.5px; font-family: 'DejaVu Sans'; text-anchor: start; fill: #2f3a4a" x="1861.92" y="324.897891" transform="rotate(-0 1861.92 324.897891)">Saved with the capture (cap_station_*/)</text>
+   </g>
+   <g id="text_47">
+    <text style="font-weight: 700; font-size: 12px; font-family: 'DejaVu Sans'; text-anchor: middle; fill: #ffffff" x="105.345" y="436.03125" transform="rotate(-0 105.345 436.03125)">In use</text>
+   </g>
+   <g id="text_48">
+    <text style="font-weight: 700; font-size: 12px; font-family: 'DejaVu Sans'; text-anchor: middle; fill: #6b7480" x="197.91" y="436.03125" transform="rotate(-0 197.91 436.03125)">Classic control</text>
+   </g>
+   <g id="text_49">
+    <text style="font-weight: 700; font-size: 19px; font-family: 'DejaVu Sans'; text-anchor: start; fill: #2f3a4a" x="76.32" y="465.157031" transform="rotate(-0 76.32 465.157031)">Time sync: the Orin is the LiDAR's gPTP master</text>
+   </g>
+   <g id="text_50">
+    <text style="font-size: 13.5px; font-family: 'DejaVu Sans'; text-anchor: start; fill: #2f3a4a" x="76.32" y="486.897891" transform="rotate(-0 76.32 486.897891)">Orin system clock (NTP) → phc2sys → /dev/ptp0 (end0's hardware clock, TAI = +37 s)</text>
+   </g>
+   <g id="text_51">
+    <text style="font-size: 13.5px; font-family: 'DejaVu Sans'; text-anchor: start; fill: #2f3a4a" x="76.32" y="504.897891" transform="rotate(-0 76.32 504.897891)">   → ptp4l (gPTP master, server only) → RS-Airy stamps its points in Orin time</text>
+   </g>
+   <g id="text_52">
+    <text style="font-size: 13.5px; font-family: 'DejaVu Sans'; text-anchor: start; fill: #2f3a4a" x="76.32" y="522.897891" transform="rotate(-0 76.32 522.897891)">systemd service rslidar-ptp, starts on boot</text>
+   </g>
+   <g id="text_53">
+    <text style="font-size: 13.5px; font-family: 'DejaVu Sans'; text-anchor: start; fill: #2f3a4a" x="76.32" y="540.897891" transform="rotate(-0 76.32 540.897891)">Same clock as the cameras and the arm logs (time.time()): a scan can be matched</text>
+   </g>
+   <g id="text_54">
+    <text style="font-size: 13.5px; font-family: 'DejaVu Sans'; text-anchor: start; fill: #2f3a4a" x="76.32" y="558.897891" transform="rotate(-0 76.32 558.897891)">   to a camera frame or an arm pose by its stamp</text>
+   </g>
+   <g id="text_55">
+    <text style="font-weight: 700; font-size: 12px; font-family: 'DejaVu Sans'; text-anchor: middle; fill: #ffffff" x="998.145" y="436.03125" transform="rotate(-0 998.145 436.03125)">In use</text>
+   </g>
+   <g id="text_56">
+    <text style="font-weight: 700; font-size: 12px; font-family: 'DejaVu Sans'; text-anchor: middle; fill: #6b7480" x="1064.88" y="436.03125" transform="rotate(-0 1064.88 436.03125)">Sensor</text>
+   </g>
+   <g id="text_57">
+    <text style="font-weight: 700; font-size: 19px; font-family: 'DejaVu Sans'; text-anchor: start; fill: #2f3a4a" x="969.12" y="465.157031" transform="rotate(-0 969.12 465.157031)">Stand camera D435i</text>
+   </g>
+   <g id="text_58">
+    <text style="font-size: 13.5px; font-family: 'DejaVu Sans'; text-anchor: start; fill: #2f3a4a" x="969.12" y="486.897891" transform="rotate(-0 969.12 486.897891)">RGB-D, fixed on its stand</text>
+   </g>
+   <g id="text_59">
+    <text style="font-size: 13.5px; font-family: 'DejaVu Sans'; text-anchor: start; fill: #2f3a4a" x="969.12" y="504.897891" transform="rotate(-0 969.12 504.897891)">Hand-eye calibration → T_base_cam.json</text>
+   </g>
+   <g id="text_60">
+    <text style="font-size: 13.5px; font-family: 'DejaVu Sans'; text-anchor: start; fill: #2f3a4a" x="969.12" y="522.897891" transform="rotate(-0 969.12 522.897891)">   (ArUco on the arm, grasp/handeye.py)</text>
+   </g>
+   <g id="text_61">
+    <text style="font-size: 13.5px; font-family: 'DejaVu Sans'; text-anchor: start; fill: #2f3a4a" x="969.12" y="540.897891" transform="rotate(-0 969.12 540.897891)">Table plane and objects in the arm base frame</text>
+   </g>
+   <g id="text_62">
+    <text style="font-weight: 700; font-size: 12px; font-family: 'DejaVu Sans'; text-anchor: middle; fill: #ffffff" x="1444.545" y="436.03125" transform="rotate(-0 1444.545 436.03125)">In use</text>
+   </g>
+   <g id="text_63">
+    <text style="font-weight: 700; font-size: 12px; font-family: 'DejaVu Sans'; text-anchor: middle; fill: #6b7480" x="1537.11" y="436.03125" transform="rotate(-0 1537.11 436.03125)">Classic control</text>
+   </g>
+   <g id="text_64">
+    <text style="font-weight: 700; font-size: 19px; font-family: 'DejaVu Sans'; text-anchor: start; fill: #2f3a4a" x="1415.52" y="465.157031" transform="rotate(-0 1415.52 465.157031)">Calibration P1 (once)</text>
+   </g>
+   <g id="text_65">
+    <text style="font-size: 13.5px; font-family: 'DejaVu Sans'; text-anchor: start; fill: #2f3a4a" x="1415.52" y="486.897891" transform="rotate(-0 1415.52 486.897891)">grasp/tools/lidar_calib.py → T_base_lidar.json</text>
+   </g>
+   <g id="text_66">
+    <text style="font-size: 13.5px; font-family: 'DejaVu Sans'; text-anchor: start; fill: #2f3a4a" x="1415.52" y="504.897891" transform="rotate(-0 1415.52 504.897891)">1 Level: biggest horizontal plane + IMU gravity</text>
+   </g>
+   <g id="text_67">
+    <text style="font-size: 13.5px; font-family: 'DejaVu Sans'; text-anchor: start; fill: #2f3a4a" x="1415.52" y="522.897891" transform="rotate(-0 1415.52 522.897891)">   → roll, pitch, height onto the camera's table</text>
+   </g>
+   <g id="text_68">
+    <text style="font-size: 13.5px; font-family: 'DejaVu Sans'; text-anchor: start; fill: #2f3a4a" x="1415.52" y="540.897891" transform="rotate(-0 1415.52 540.897891)">2 Yaw + x/y: objects seen by both (top-face</text>
+   </g>
+   <g id="text_69">
+    <text style="font-size: 13.5px; font-family: 'DejaVu Sans'; text-anchor: start; fill: #2f3a4a" x="1415.52" y="558.897891" transform="rotate(-0 1415.52 558.897891)">   centres, heights) matched in pairs</text>
+   </g>
+   <g id="text_70">
+    <text style="font-weight: 700; font-size: 12px; font-family: 'DejaVu Sans'; text-anchor: middle; fill: #ffffff" x="1890.945" y="436.03125" transform="rotate(-0 1890.945 436.03125)">In use</text>
+   </g>
+   <g id="text_71">
+    <text style="font-weight: 700; font-size: 12px; font-family: 'DejaVu Sans'; text-anchor: middle; fill: #6b7480" x="1983.51" y="436.03125" transform="rotate(-0 1983.51 436.03125)">Classic control</text>
+   </g>
+   <g id="text_72">
+    <text style="font-weight: 700; font-size: 19px; font-family: 'DejaVu Sans'; text-anchor: start; fill: #2f3a4a" x="1861.92" y="465.157031" transform="rotate(-0 1861.92 465.157031)">LiDAR pose for every capture</text>
+   </g>
+   <g id="text_73">
+    <text style="font-size: 13.5px; font-family: 'DejaVu Sans'; text-anchor: start; fill: #2f3a4a" x="1861.92" y="486.897891" transform="rotate(-0 1861.92 486.897891)">grasp/lidar_pose.py + lidar_track.py</text>
+   </g>
+   <g id="text_74">
+    <text style="font-size: 13.5px; font-family: 'DejaVu Sans'; text-anchor: start; fill: #2f3a4a" x="1861.92" y="504.897891" transform="rotate(-0 1861.92 504.897891)">Room scan ICP vs the calibration scan (work area</text>
+   </g>
+   <g id="text_75">
+    <text style="font-size: 13.5px; font-family: 'DejaVu Sans'; text-anchor: start; fill: #2f3a4a" x="1861.92" y="522.897891" transform="rotate(-0 1861.92 522.897891)">   and arm left out), tilt checked by the IMU</text>
+   </g>
+   <g id="text_76">
+    <text style="font-size: 13.5px; font-family: 'DejaVu Sans'; text-anchor: start; fill: #2f3a4a" x="1861.92" y="540.897891" transform="rotate(-0 1861.92 540.897891)">Corrects bumps up to ~10° (12-10: 3° in 15 min)</text>
+   </g>
+   <g id="text_77">
+    <text style="font-weight: 700; font-size: 13.5px; font-family: 'DejaVu Sans'; text-anchor: start; fill: #2f3a4a" x="1866.24" y="572.472422" transform="rotate(-0 1866.24 572.472422)">Fails → camera only + 'recalibrate' (code-tested)</text>
+   </g>
+   <g id="text_78">
+    <text style="font-weight: 700; font-size: 12px; font-family: 'DejaVu Sans'; text-anchor: middle; fill: #ffffff" x="137.745" y="688.03125" transform="rotate(-0 137.745 688.03125)">In development</text>
+   </g>
+   <g id="text_79">
+    <text style="font-weight: 700; font-size: 12px; font-family: 'DejaVu Sans'; text-anchor: middle; fill: #6b7480" x="262.71" y="688.03125" transform="rotate(-0 262.71 688.03125)">Classic control</text>
+   </g>
+   <g id="text_80">
+    <text style="font-weight: 700; font-size: 19px; font-family: 'DejaVu Sans'; text-anchor: start; fill: #2f3a4a" x="76.32" y="717.157031" transform="rotate(-0 76.32 717.157031)">Known limits</text>
+   </g>
+   <g id="text_81">
+    <text style="font-size: 13.5px; font-family: 'DejaVu Sans'; text-anchor: start; fill: #2f3a4a" x="76.32" y="738.897891" transform="rotate(-0 76.32 738.897891)">Low mount: sees ~8–9 cm under an opening</text>
+   </g>
+   <g id="text_82">
+    <text style="font-size: 13.5px; font-family: 'DejaVu Sans'; text-anchor: start; fill: #2f3a4a" x="76.32" y="756.897891" transform="rotate(-0 76.32 756.897891)">   (a higher mount would see more)</text>
+   </g>
+   <g id="text_83">
+    <text style="font-size: 13.5px; font-family: 'DejaVu Sans'; text-anchor: start; fill: #2f3a4a" x="76.32" y="774.897891" transform="rotate(-0 76.32 774.897891)">The box gets bumped: pose must be re-found</text>
+   </g>
+   <g id="text_84">
+    <text style="font-size: 13.5px; font-family: 'DejaVu Sans'; text-anchor: start; fill: #2f3a4a" x="76.32" y="792.897891" transform="rotate(-0 76.32 792.897891)">Pose not found → that round is camera only</text>
+   </g>
+   <g id="text_85">
+    <text style="font-size: 13.5px; font-family: 'DejaVu Sans'; text-anchor: start; fill: #2f3a4a" x="76.32" y="810.897891" transform="rotate(-0 76.32 810.897891)">Driver + server must be started after a reboot</text>
+   </g>
+   <g id="text_86">
+    <text style="font-weight: 700; font-size: 12px; font-family: 'DejaVu Sans'; text-anchor: middle; fill: #ffffff" x="551.745" y="688.03125" transform="rotate(-0 551.745 688.03125)">In use</text>
+   </g>
+   <g id="text_87">
+    <text style="font-weight: 700; font-size: 12px; font-family: 'DejaVu Sans'; text-anchor: middle; fill: #6b7480" x="644.31" y="688.03125" transform="rotate(-0 644.31 688.03125)">Classic control</text>
+   </g>
+   <g id="text_88">
+    <text style="font-weight: 700; font-size: 19px; font-family: 'DejaVu Sans'; text-anchor: start; fill: #2f3a4a" x="522.72" y="717.157031" transform="rotate(-0 522.72 717.157031)">Merged top-down view (P2)</text>
+   </g>
+   <g id="text_89">
+    <text style="font-size: 13.5px; font-family: 'DejaVu Sans'; text-anchor: start; fill: #2f3a4a" x="522.72" y="738.897891" transform="rotate(-0 522.72 738.897891)">grasp/lidar_view.py + lidar_fuse.py: both clouds in the arm base frame, binned into one grid</text>
+   </g>
+   <g id="text_90">
+    <text style="font-size: 13.5px; font-family: 'DejaVu Sans'; text-anchor: start; fill: #2f3a4a" x="522.72" y="756.897891" transform="rotate(-0 522.72 756.897891)">Heights from the camera's table plane (a slightly tilted table is not a slope)</text>
+   </g>
+   <g id="text_91">
+    <text style="font-size: 13.5px; font-family: 'DejaVu Sans'; text-anchor: start; fill: #2f3a4a" x="522.72" y="774.897891" transform="rotate(-0 522.72 774.897891)">Per cell: camera top · LiDAR top and bottom · point counts · LiDAR intensity</text>
+   </g>
+   <g id="text_92">
+    <text style="font-size: 13.5px; font-family: 'DejaVu Sans'; text-anchor: start; fill: #2f3a4a" x="522.72" y="792.897891" transform="rotate(-0 522.72 792.897891)">Camera kept where it has data, holes filled from the LiDAR; flags where they disagree:</text>
+   </g>
+   <g id="text_93">
+    <text style="font-size: 13.5px; font-family: 'DejaVu Sans'; text-anchor: start; fill: #2f3a4a" x="522.72" y="810.897891" transform="rotate(-0 522.72 810.897891)">   'higher' (camera missed something) · 'under' (sees under a surface) · 'hollow'</text>
+   </g>
+   <g id="text_94">
+    <text style="font-size: 13.5px; font-family: 'DejaVu Sans'; text-anchor: start; fill: #2f3a4a" x="522.72" y="828.897891" transform="rotate(-0 522.72 828.897891)">Work area = the white tape frame (sheet_frame.py) minus the folded arm</text>
+   </g>
+   <g id="text_95">
+    <text style="font-weight: 700; font-size: 12px; font-family: 'DejaVu Sans'; text-anchor: middle; fill: #ffffff" x="1444.545" y="688.03125" transform="rotate(-0 1444.545 688.03125)">In use</text>
+   </g>
+   <g id="text_96">
+    <text style="font-weight: 700; font-size: 12px; font-family: 'DejaVu Sans'; text-anchor: middle; fill: #6b7480" x="1537.11" y="688.03125" transform="rotate(-0 1537.11 688.03125)">Classic control</text>
+   </g>
+   <g id="text_97">
+    <text style="font-weight: 700; font-size: 19px; font-family: 'DejaVu Sans'; text-anchor: start; fill: #2f3a4a" x="1415.52" y="717.157031" transform="rotate(-0 1415.52 717.157031)">Used by the station clearing (Figure 1)</text>
+   </g>
+   <g id="text_98">
+    <text style="font-size: 13.5px; font-family: 'DejaVu Sans'; text-anchor: start; fill: #2f3a4a" x="1415.52" y="738.897891" transform="rotate(-0 1415.52 738.897891)">Bite picker (sheet_ridge.py): fold height and width, drapes over objects and</text>
+   </g>
+   <g id="text_99">
+    <text style="font-size: 13.5px; font-family: 'DejaVu Sans'; text-anchor: start; fill: #2f3a4a" x="1415.52" y="756.897891" transform="rotate(-0 1415.52 756.897891)">   hollows refused (P3), billows on a heaped tarp</text>
+   </g>
+   <g id="text_100">
+    <text style="font-size: 13.5px; font-family: 'DejaVu Sans'; text-anchor: start; fill: #2f3a4a" x="1415.52" y="774.897891" transform="rotate(-0 1415.52 774.897891)">Tarp height under the gripper (tarp_h_m) → the squash limit for the touch descent</text>
+   </g>
+   <g id="text_101">
+    <text style="font-size: 13.5px; font-family: 'DejaVu Sans'; text-anchor: start; fill: #2f3a4a" x="1415.52" y="792.897891" transform="rotate(-0 1415.52 792.897891)">Pictures for the report: grasp/tools/lidar_overlay.py (overlay, top-down, fused.npz)</text>
+   </g>
+   <g id="text_102">
+    <text style="font-size: 13.5px; font-family: 'DejaVu Sans'; text-anchor: start; fill: #2f3a4a" x="1415.52" y="810.897891" transform="rotate(-0 1415.52 810.897891)">Done: the swept-volume path check (Figure 1, Action) on the same merged cloud</text>
+   </g>
+   <g id="text_103">
+    <g id="patch_60">
+     <path d="M 376.638047 388.717734 
+L 415.361953 388.717734 
+L 415.361953 371.602266 
+L 376.638047 371.602266 
+z
+" style="fill: #ffffff"/>
+    </g>
+    <text style="font-size: 13.5px; font-family: 'DejaVu Sans'; text-anchor: middle; fill: #2f3a4a" x="396" y="383.885156" transform="rotate(-0 396 383.885156)">clock</text>
+   </g>
+   <g id="text_104">
+    <g id="patch_61">
+     <path d="M 815.699531 388.717734 
+L 869.100469 388.717734 
+L 869.100469 371.602266 
+L 815.699531 371.602266 
+z
+" style="fill: #ffffff"/>
+    </g>
+    <text style="font-size: 13.5px; font-family: 'DejaVu Sans'; text-anchor: middle; fill: #2f3a4a" x="842.4" y="383.885156" transform="rotate(-0 842.4 383.885156)">stamps</text>
+   </g>
+   <g id="text_105">
+    <g id="patch_62">
+     <path d="M 2062.388672 390.157734 
+L 2128.011328 390.157734 
+L 2128.011328 373.042266 
+L 2062.388672 373.042266 
+z
+" style="fill: #ffffff"/>
+    </g>
+    <text style="font-size: 13.5px; font-family: 'DejaVu Sans'; text-anchor: middle; fill: #2f3a4a" x="2095.2" y="385.325156" transform="rotate(-0 2095.2 385.325156)">snapshot</text>
+   </g>
+   <g id="text_106">
+    <g id="patch_63">
+     <path d="M 1490.443594 638.557734 
+L 1735.156406 638.557734 
+L 1735.156406 621.442266 
+L 1490.443594 621.442266 
+z
+" style="fill: #ffffff"/>
+    </g>
+    <text style="font-size: 13.5px; font-family: 'DejaVu Sans'; text-anchor: middle; fill: #2f3a4a" x="1612.8" y="633.725156" transform="rotate(-0 1612.8 633.725156)">LiDAR points in the arm base frame</text>
+   </g>
+   <g id="text_107">
+    <g id="patch_64">
+     <path d="M 1051.127227 620.557734 
+L 1094.472773 620.557734 
+L 1094.472773 603.442266 
+L 1051.127227 603.442266 
+z
+" style="fill: #ffffff"/>
+    </g>
+    <text style="font-size: 13.5px; font-family: 'DejaVu Sans'; text-anchor: middle; fill: #2f3a4a" x="1072.8" y="615.725156" transform="rotate(-0 1072.8 615.725156)">depth</text>
+   </g>
+   <g id="text_108">
+    <text style="font-size: 13px; font-family: 'DejaVu Sans'; text-anchor: end; fill: #7a8290" x="2246.4" y="895.856406" transform="rotate(-0 2246.4 895.856406)">Orboh · YAM station clearing · LiDAR architecture (2026-12-18, Suraj) · Notion: 12-08 Orin LiDAR setup, 12-10 calibration and P2</text>
+   </g>
+  </g>
+ </g>
+ <defs>
+  <clipPath id="p109667c617">
+   <rect x="0" y="0" width="2304" height="914.4"/>
+  </clipPath>
+ </defs>
+</svg>

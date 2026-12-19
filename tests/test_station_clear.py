@@ -4,11 +4,16 @@ filter (the tarp and things off the station are not objects to sort). 2026-12-10
     PYTHONPATH=. ~/work/recog/.venv/bin/python -m unittest tests.test_station_clear -q
 """
 import importlib.util
+import json
+import os
+import tempfile
 import unittest
 
 import numpy as np
 
-from grasp.tools.station_clear import next_action, parse_bins, place_at, sheet_target, xy_list
+from grasp.tools.station_clear import judge_reel, main, next_action, parse_bins, place_at, sheet_target, xy_list
+
+PULL_DATA = os.path.join(os.path.dirname(__file__), "data", "station_pull_20261210")
 
 BINS = "metal:-0.324,-0.316;wood:0.423,-0.290;composite:0.342,-0.525"   # grasp/config/sites/yam-lab.env
 
@@ -50,6 +55,38 @@ class StationFilterTest(unittest.TestCase):
         at_bin = np.zeros_like(sheet); at_bin[40:50, 92:99] = True    # a sorted object outside the frame
         self.assertTrue(station_filter(at_bin, sheet, frame).startswith("outside"))
         self.assertIsNone(station_filter(at_bin, None, None))         # filters off: as before
+
+
+def cap_dir(name):
+    """A capture folder (color.png, depth.npy, intrinsics.json) from a 240 x 240 crop of a 12-10 station picture."""
+    import cv2
+    z = np.load(os.path.join(PULL_DATA, f"cap_{name}.npz"))
+    d = tempfile.mkdtemp()
+    cv2.imwrite(os.path.join(d, "color.png"), z["color"])
+    np.save(os.path.join(d, "depth.npy"), z["depth_mm"].astype(np.float32) / 1000.0)
+    fx = float(z["fx"])
+    with open(os.path.join(d, "intrinsics.json"), "w") as f:
+        json.dump({"K": [[fx, 0, 120], [0, fx, 120], [0, 0, 1]]}, f)
+    uv = (385.1 - z["offset"][0], 160.2 - z["offset"][1])      # the 19:17 bite in the crop
+    return d, z["mask"], uv, int(z["inside_px"])
+
+
+class ReelJudgeTest(unittest.TestCase):
+    """--reel judges a pull by the surface around the bite (S6c): 12-10 19:17 read "missed" by the mask outline."""
+
+    def test_the_19_17_pull_moved_a_dry_round_did_not(self):
+        before, m0, uv, n0 = cap_dir("191710")
+        after, m1, _, n1 = cap_dir("191917")
+        moved, ch = judge_reel({"cap": before, "mask": m0, "uv": uv, "inside": n0}, after, m1, n1)
+        self.assertTrue(moved)
+        self.assertGreater(ch["changed"], 0.5)
+        still, ms, _, ns = cap_dir("191611")
+        moved, ch = judge_reel({"cap": still, "mask": ms, "uv": uv, "inside": ns}, before, m0, n0)
+        self.assertFalse(moved)
+
+    def test_max_bites_goes_with_reel(self):
+        with self.assertRaises(SystemExit):
+            main(["--max-bites", "3"])
 
 
 if __name__ == "__main__":

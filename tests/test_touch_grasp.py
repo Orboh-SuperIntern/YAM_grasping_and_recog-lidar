@@ -242,6 +242,89 @@ class RunGraspTouch(unittest.TestCase):
         rc, out, _ = self.run_grasp(plan=plain)
         self.assertEqual(rc, 3, out)  # pregrasp → grasp would put the fingertips below the table
 
+    def test_a_thin_bite_is_pinched_again_deeper(self):
+        # 12-10 19:17: 0.0061, just over hold_min 0.0055, a small bite → open, press 4 mm deeper, close again
+        on = replace(self.cfg, repinch_on=True)
+        rc, out, t = self.run_grasp("--fake", "--fake-grip", "0.0061", cfg=on)
+        self.assertEqual(rc, 0, out)
+        self.assertIn("thin bite", out)
+        self.assertIn("pressed 4 mm deeper", t["repinch"]["how"])
+        self.assertAlmostEqual(t["repinch"]["grip_before"], 0.0061, places=4)
+        rc, out, t = self.run_grasp("--fake", "--fake-grip", "0.009", cfg=on)   # a full bite: no re-pinch
+        self.assertEqual(rc, 0, out)
+        self.assertNotIn("repinch", t)
+
+    def squash_plan(self, below=0.05):
+        return {**self.plan, "touch": {**self.plan["touch"], "squash_below_h": below}}
+
+    def test_a_heaped_tarp_is_pinched_where_it_pushes_back(self):
+        # S6c-5, 12-15 17:34: the push-back of squashed tarp reached the force cap 17 mm above the table. With
+        # --squash the descent stops where it pushes back (11 mm lag) and pinches there; the claw's readings are logged
+        rc, out, t = self.run_grasp("--fake", "--fake-grip", "0.009", "--fake-soft", "0.035,0.37", plan=self.squash_plan())
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(t["kind"], "squash")
+        self.assertGreater(t["h_touch_mm"], 15.0)   # stopped in the tarp, above the table and the cap
+        self.assertTrue(t["held"])
+        self.assertEqual(t["layers"], "1-4 layers")
+        self.assertAlmostEqual(t["grip_lift"], 0.009, places=3)
+        self.assertIn("pushes back", out)
+        # the same heap without --squash: the force cap, as on the arm
+        rc, out, t = self.run_grasp("--fake", "--fake-grip", "0.009", "--fake-soft", "0.035,0.37")
+        self.assertEqual(rc, 5, out)
+        self.assertEqual(t["kind"], "cap")
+
+    def test_a_squash_bite_that_slips_at_the_lift_is_a_miss(self):
+        rc, out, t = self.run_grasp("--fake", "--fake-grip", "0.009", "--fake-soft", "0.035,0.37", "--fake-slip", "0.045",
+                                    plan=self.squash_plan())
+        self.assertEqual(rc, 4, out)
+        self.assertEqual(t["slipped"], "lift")
+        self.assertFalse(t["held"])
+        self.assertEqual(t["layers_lift"], "empty")
+        self.assertIn("slipped out at the lift", out)
+
+    def test_a_thin_squash_bite_is_closed_again_in_place(self):
+        rc, out, t = self.run_grasp("--fake", "--fake-grip", "0.0061", "--fake-soft", "0.035,0.37", plan=self.squash_plan(),
+                                    cfg=replace(self.cfg, repinch_on=True))
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(t["kind"], "squash")
+        self.assertIn("in place", t["repinch"]["how"])
+
+    def test_by_default_a_thin_bite_is_kept_as_it_is(self):
+        # 12-18: no re-pinch ever helped; the first pinch is kept (thin bites are still told apart in touch.json)
+        rc, out, t = self.run_grasp("--fake", "--fake-grip", "0.0061")
+        self.assertEqual(rc, 0, out)
+        self.assertNotIn("repinch", t)
+        self.assertTrue(t["held"])
+
+    def run_place(self, plan, fake=False):
+        """Dry run with placing (the helper above passes --no-place); fake: on the fake arm holding tarp."""
+        from grasp import run_grasp
+        d = tempfile.mkdtemp()
+        dump(plan, os.path.join(d, "plan.json"))
+        out = io.StringIO()
+        with mock.patch.object(contact, "load_config", return_value=self.cfg), redirect_stdout(out):
+            rc = run_grasp.main([d, *(["--fake", "--fake-grip", "0.009"] if fake else [])])
+        return rc, out.getvalue()
+
+    def test_the_claw_is_read_after_the_drag(self):
+        q = self.plan["q_lift_deg"]
+        rc, out = self.run_place({**self.plan, "q_carry_deg": q, "q_place_deg": q, "drag": True}, fake=True)
+        self.assertEqual(rc, 0, out)
+        self.assertIn("after the lift: gripper 0.0090", out)
+        self.assertIn("after the drag: gripper 0.0090 (1-4 layers)", out)
+
+    def test_a_drag_plan_drags_at_the_near_speed(self):
+        # S6c: the held tarp slides over the table on lift → carry; a drag plan (plan_place.py --drag) moves it at
+        # the near speed (15 deg/s), an ordinary plan at the transit speed (45)
+        q = self.plan["q_lift_deg"]
+        placed = {**self.plan, "q_carry_deg": q, "q_place_deg": q}
+        rc, out = self.run_place({**placed, "drag": True})
+        self.assertEqual(rc, 0, out)
+        self.assertRegex(out, r"lift→carry \(drag\) @ +15 deg/s")
+        rc, out = self.run_place(placed)
+        self.assertEqual(rc, 0, out)
+        self.assertRegex(out, r"lift→carry +@ +45 deg/s")
+
 
 if __name__ == "__main__":
     unittest.main()

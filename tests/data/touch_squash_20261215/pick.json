@@ -1,0 +1,112 @@
+{
+ "chosen": {
+  "name": "sheet",
+  "material": "composite",
+  "conf": 1.0,
+  "isolated": false,
+  "picker": "ridge",
+  "grasp_xyz_base": [
+   0.1727,
+   -0.3671,
+   0.1543
+  ],
+  "fold_height_m": 0.1464,
+  "n_pts": 6391,
+  "pull": "left",
+  "drop_xy_base": [
+   -0.3267,
+   -0.3406
+  ],
+  "drop_grasp_xy_base": [
+   -0.3266,
+   -0.34
+  ],
+  "grasp_uv": [
+   458.9,
+   267.3
+  ],
+  "ridge": {
+   "height": 0.1464,
+   "tip_h": 0.118,
+   "width": 0.0658,
+   "top_width": 0.0278,
+   "hollow": 0,
+   "solid": 0,
+   "higher": 0,
+   "foreign": 0,
+   "trailing": 0.6799,
+   "score": 0.8079,
+   "veto": "",
+   "exit_d": 0.45,
+   "drag": 0.5,
+   "out": true,
+   "yaw_deg": 48.4
+  },
+  "grasps": 0
+ },
+ "sheet_frac": 0.7324,
+ "model": "/home/orboh/projects/YAM_grasping_and_recog/grasp/runs/sheet_seg/models/seg_20261207_154539.pt",
+ "lidar": {
+  "used": true,
+  "pose": {
+   "status": "ok_unchecked",
+   "source": "calibration scan",
+   "track": {
+    "turn_deg": 2.1496,
+    "shift_m": 0.0074,
+    "fitness": 0.4274,
+    "rmse_m": 0.0119,
+    "n": 11679,
+    "imu_err_deg": 0.2504,
+    "seed_deg": 0.0
+   },
+   "check": {
+    "cells": 16,
+    "offset_mm": null,
+    "agree": null,
+    "spread_mm": null,
+    "ok": null,
+    "why": "16 flat cells seen by both, need 150"
+   },
+   "chain": 0,
+   "tried": [],
+   "T_base_lidar": [
+    [
+     0.419321,
+     0.905405,
+     0.066416,
+     0.500396
+    ],
+    [
+     0.906876,
+     -0.414388,
+     -0.076539,
+     -0.653354
+    ],
+    [
+     -0.041777,
+     0.092325,
+     -0.994852,
+     0.442146
+    ],
+    [
+     0.0,
+     0.0,
+     0.0,
+     1.0
+    ]
+   ]
+  }
+ },
+ "nothing_under": true,
+ "ridges": {
+  "pinchable": 3,
+  "vetoed": 39
+ },
+ "reel": {
+  "exit_m": 0.45,
+  "drag_m": 0.5,
+  "ends_outside": true,
+  "candidates": 11
+ }
+}

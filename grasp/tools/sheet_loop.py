@@ -166,6 +166,61 @@ def run(cmd: list[str], env: dict, log: str | None = None, show: bool = True) ->
     return rc, "".join(out)
 
 
+class _Tee:
+    def __init__(self, show: bool):
+        self.parts, self.show, self.buf = [], show, ""
+
+    def write(self, s: str) -> int:
+        self.parts.append(s)
+        if self.show:
+            self.buf += s
+            while "\n" in self.buf:
+                line, self.buf = self.buf.split("\n", 1)
+                sys.__stdout__.write("    " + line + "\n")
+            sys.__stdout__.flush()
+        return len(s)
+
+    def flush(self) -> None:
+        pass
+
+
+def run_inproc(main_fn, argv: list[str], env: dict, log: str | None = None, show: bool = True,
+               name: str = "") -> tuple[int, str]:
+    """Like run() but calls main_fn(argv) in THIS process (2026-12-18: a new python per step reloaded torch, the
+    segmenter and open3d every round). The site environment is applied to os.environ for the call and restored, the
+    output is captured (and echoed with show), SystemExit gives the exit code, any other exception exit code 1."""
+    import contextlib
+    import traceback
+    old_env, old_cwd = dict(os.environ), os.getcwd()
+    tee = _Tee(show)
+    rc = 0
+    try:
+        os.environ.update({k: v for k, v in env.items() if k not in ("LD_LIBRARY_PATH", "PYTHONPATH")})
+        os.chdir(REPO)
+        with contextlib.redirect_stdout(tee), contextlib.redirect_stderr(tee):
+            try:
+                r = main_fn(argv)
+                rc = int(r or 0)
+            except SystemExit as e:
+                rc = e.code if isinstance(e.code, int) else (0 if e.code is None else 1)
+                if not isinstance(e.code, int) and e.code is not None:
+                    print(e.code)
+            except Exception:  # noqa: BLE001  a crash in a step is a failed step, as with a child process
+                traceback.print_exc()
+                rc = 1
+    finally:
+        os.environ.clear()
+        os.environ.update(old_env)
+        os.chdir(old_cwd)
+    out = "".join(tee.parts)
+    if show and tee.buf:
+        sys.__stdout__.write("    " + tee.buf + "\n")
+    if log:
+        with open(log, "a") as f:
+            f.write(f"$ (in process) {name} {' '.join(argv)}\n{out}[rc {rc}]\n")
+    return rc, out
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--seg-model", default=os.environ.get("GRASP_SHEET_SEG"),

@@ -7,6 +7,7 @@
 #
 #   bash ~/projects/YAM_grasping_and_recog-lidar/grasp/tools/station_touch.sh --tarp-only                          # dry
 #   bash ~/projects/YAM_grasping_and_recog-lidar/grasp/tools/station_touch.sh --tarp-only --max-attempts 1 --go    # moves
+#   ... --go --skip-calib     # without the pre-run check (grasp/tools/station_calib.py) first
 #
 # From the PC: ssh -t orboh@192.168.55.1 bash ~/projects/YAM_grasping_and_recog-lidar/grasp/tools/station_touch.sh ...
 set -e
@@ -19,7 +20,16 @@ export PYTHONPATH=.
 PY=${PY:-$HOME/projects/YAM_grasping_and_recog/.venv/bin/python}
 SEG=$GRASP_SHEET_SEG
 [ -f "$SEG" ] || SEG=$HOME/projects/YAM_grasping_and_recog/$GRASP_SHEET_SEG
+# With --go the pre-run check (grasp/tools/station_calib.py: clock, camera marker, LiDAR from the arm) runs first,
+# moving the arm through its calibration poses; --skip-calib leaves it out.
+ARGS=()
+CALIB=1
+for x in "$@"; do
+  if [ "$x" = "--skip-calib" ]; then CALIB=0; else ARGS+=("$x"); fi
+done
 case " $* " in
-  *" --go "*) sudo -n jetson_clocks 2>/dev/null || echo "[station] could not run 'sudo jetson_clocks' (run it once by hand)" ;;
+  *" --go "*)
+    sudo -n jetson_clocks 2>/dev/null || echo "[station] could not run 'sudo jetson_clocks' (run it once by hand)"
+    [ "$CALIB" = 1 ] && ARGS+=(--calibrate-first) ;;
 esac
-exec "$PY" -u grasp/tools/station_clear.py --touch --seg-model "$SEG" "$@"
+exec "$PY" -u grasp/tools/station_clear.py --touch --seg-model "$SEG" "${ARGS[@]}"

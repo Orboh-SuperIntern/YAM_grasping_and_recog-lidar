@@ -53,6 +53,9 @@ def main(argv=None) -> int:
     ap.add_argument("--lift", type=float, default=tg.LIFT)
     ap.add_argument("--arm-clear", type=float, default=0.02)
     ap.add_argument("--floor-clear", type=float, default=0.006)
+    ap.add_argument("--squash", action="store_true",
+                    help="nothing under the tarp (S6c-5): the descent may stop where the tarp pushes back and pinch "
+                         "there (contact.TouchMonitor 'squash'), below the tarp surface from pick.json tarp_h_m")
     a = ap.parse_args(argv)
 
     out_p = os.path.join(a.cap_dir, "plan.json")
@@ -95,6 +98,14 @@ def main(argv=None) -> int:
              "score": pick.get("ridge", {}).get("score"), "picker": pick.get("picker"),
              "crest_m": None if crest is None else float(crest)}
     plan = tg.plan_json(p, q0, n, d, src, cfg, **extra)
+    if a.squash:
+        tarp_h = pick.get("tarp_h_m", crest)
+        if tarp_h is None:
+            print("[touch-plan] --squash: no tarp height (pick.json tarp_h_m or the crest): squash off", flush=True)
+        else:
+            plan["touch"]["squash_below_h"] = float(tarp_h) - cfg.squash_margin_mm / 1000
+            print(f"[touch-plan] --squash: pinch where the tarp pushes back ({cfg.squash_mm:.0f} mm lag) below "
+                  f"{plan['touch']['squash_below_h'] * 1000:.0f} mm (tarp {float(tarp_h) * 1000:.0f} mm)", flush=True)
     with open(out_p, "w") as f:
         json.dump(plan, f, indent=2)
     print(f"[touch-plan] jaw line {p['yaw']:.0f} deg, tilt {p['tilt']:+.0f} deg, descent {p['path_s']:.1f} s"

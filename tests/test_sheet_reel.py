@@ -94,5 +94,37 @@ class ReelTest(unittest.TestCase):
             self.assertGreater(float((p - xy) @ n), r.exit_d + reel.PAST_BAND)
 
 
+class BillowTest(unittest.TestCase):
+    """sheet_flat.billow_spots (S6c, 12-15 17:15): a heaped tarp has no flat spot; with nothing under it the gripper
+    may press down on a billow, starting above the tarp under its fingers."""
+
+    def heap(self):
+        from grasp.sheet_ridge import BODY
+        cell = 0.01
+        y, x = np.mgrid[0:60, 0:60]
+        H = 0.08 + 0.02 * np.sin(x / 4.0) * np.cos(y / 5.0)              # 6-10 cm billows everywhere
+        lo = np.array([-0.30, -0.60])
+        sheet = np.ones(H.shape, bool)
+        return H, lo, cell, sheet, BODY
+
+    def test_heaped_tarp_has_billows_but_no_flat_spot(self):
+        from grasp import sheet_flat
+        H, lo, cell, sheet, _ = self.heap()
+        reach, pull = np.ones(H.shape, bool), np.array([-1.0, 0.0])
+        self.assertEqual(sheet_flat.flat_spots(H, lo, cell, sheet, reach, pull), [])
+        bil = sheet_flat.billow_spots(H, lo, cell, sheet, reach, pull)
+        self.assertTrue(bil)
+        for r in bil:
+            self.assertEqual(r.notes[:2], ["flat", "billow"])
+            land = float(r.notes[2].split()[1]) / 100
+            self.assertGreaterEqual(r.height, land + sheet_flat.PALM_H - 0.001)   # (the note rounds to 1 mm)
+
+    def test_too_tall_is_not_pressed(self):
+        from grasp import sheet_flat
+        H, lo, cell, sheet, _ = self.heap()
+        reach, pull = np.ones(H.shape, bool), np.array([-1.0, 0.0])
+        self.assertEqual(sheet_flat.billow_spots(H + 0.10, lo, cell, sheet, reach, pull), [])   # 16-20 cm
+
+
 if __name__ == "__main__":
     unittest.main()

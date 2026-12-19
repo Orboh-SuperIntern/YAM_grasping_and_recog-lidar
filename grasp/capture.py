@@ -96,9 +96,7 @@ def capture_median(serial: str = CHEST_SERIAL, w: int = 640, h: int = 480, fps: 
     z = np.stack(stack).astype(np.float32) * depth_scale
     z[z <= 0] = np.nan
     valid_frac = np.mean(np.isfinite(z), axis=0)
-    with np.errstate(all="ignore"):
-        med = np.nanmedian(z, axis=0)
-        lo, hi = np.nanpercentile(z, [16, 84], axis=0)
+    med, lo, hi = nan_quantiles(z, (0.5, 0.16, 0.84))
     keep = (valid_frac >= min_valid) & ((hi - lo) / 2 <= spread_m + spread_rel * med)
     depth_m = np.where(keep, med, 0.0).astype(np.float32)
     K = np.array([[intr.fx, 0, intr.ppx], [0, intr.fy, intr.ppy], [0, 0, 1]], dtype=np.float64)
@@ -108,6 +106,26 @@ def capture_median(serial: str = CHEST_SERIAL, w: int = 640, h: int = 480, fps: 
     stats = {"frames": frames, "valid_any": float(np.mean(valid_frac > 0)), "kept": float(np.mean(keep)),
              "dropped_flicker": float(np.mean((valid_frac > 0) & ~keep))}
     return color, depth_m, K, intr_d, stats
+
+
+def nan_quantiles(z: np.ndarray, qs) -> list[np.ndarray]:
+    """Per-pixel quantiles of a frame stack z (F, H, W) ignoring NaN: the same numbers as np.nanpercentile (linear
+    interpolation; np.nanmedian for 0.5), NaN where a pixel has no valid frame. 2026-12-18: nanmedian + nanpercentile
+    over 15 frames of 640x480 took 33 s of every 34 s capture on the Orin; one sort takes well under a second."""
+    zs = np.sort(z, axis=0)                      # NaN sorts last
+    n = np.isfinite(z).sum(axis=0)
+    out = []
+    for q in qs:
+        pos = np.maximum(n - 1, 0) * q
+        i0 = np.floor(pos).astype(np.intp)
+        i1 = np.minimum(i0 + 1, np.maximum(n - 1, 0))
+        f = (pos - i0).astype(z.dtype)
+        a = np.take_along_axis(zs, i0[None], 0)[0]
+        b = np.take_along_axis(zs, i1[None], 0)[0]
+        v = a + (b - a) * f
+        v[n == 0] = np.nan
+        out.append(v)
+    return out
 
 
 def _capture_once(serial, w, h, fps, warmup, temporal_frames, preset, hole_fill):

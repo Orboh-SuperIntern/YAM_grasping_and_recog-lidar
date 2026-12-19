@@ -43,9 +43,11 @@ import numpy as np
 REPO = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
 sys.path.insert(0, REPO)
 
+from grasp import path_check  # noqa: E402
+
 RUNS = os.path.join(REPO, "grasp", "runs")
 NO_SHEET, NOT_IN_REACH, NO_FOLD, LIDAR_FAILED = 1, 2, 3, 4
-STALE = ("object.npy", "pick.json", "grasps_cam.npz", "plan.json", "floor_plane.json")
+STALE = ("object.npy", "pick.json", "grasps_cam.npz", "plan.json", "floor_plane.json", path_check.GRID_FILE)
 MAX_RIDGES = 6        # ridges tried in score order until one has grasps that pass the checks
 
 
@@ -311,7 +313,7 @@ def main(argv=None) -> int:
     color, depth, K = load_capture(d)
     meta_p = os.path.join(d, "meta.json")
     T_bc = np.array(read_json(meta_p)["T_base_cam"]) if os.path.exists(meta_p) else t_base_cam()
-    mask = clear_border(SheetSegmenter(resolve_model(a.model)).mask(color), a.border)
+    mask = clear_border(SheetSegmenter.cached(resolve_model(a.model)).mask(color), a.border)
     cv2.imwrite(os.path.join(d, "sheet_mask.png"), (mask * 255).astype(np.uint8))
     if int((mask & (depth > 0)).sum()) < 200:
         print("[sheet-ridge] no sheet seen → nothing to pick")
@@ -330,6 +332,7 @@ def main(argv=None) -> int:
             ref = {"points": rz["points"], "gravity": rz["gravity"] if "gravity" in rz.files else None}
     view = lv.build(depth, K, T_bc, lidar, calib, ref, lp.load_last_good() if lidar is not None else None)
     print("[sheet-ridge] " + " / ".join(view.pose.lines()), flush=True)
+    path_check.save(view, d, mask_arm=True)
     if a.lidar == "on" and not view.lidar_ok:
         print("[sheet-ridge] --lidar on, but the LiDAR cannot be used: " + "; ".join(view.pose.tried), flush=True)
         return LIDAR_FAILED
@@ -369,6 +372,12 @@ def main(argv=None) -> int:
         if a.flat:
             cands += flat_spots(H, view.lo, view.cell, sheet, reach & view.area, pull, parse_xy_list(a.exclude_xy),
                                 a.exclude_r, foreign)
+        if a.flat and a.nothing_under:  # a heaped tarp: press down on a billow (only with nothing under the tarp)
+            from grasp.sheet_flat import billow_spots
+            bil = billow_spots(H, view.lo, view.cell, sheet, reach & view.area, pull, parse_xy_list(a.exclude_xy),
+                               a.exclude_r, foreign)
+            print(f"[sheet-ridge] --reel --nothing-under: {len(bil)} billows to press down on", flush=True)
+            cands += bil
         poly = sheet_frame.polygon_on_table(K, T_bc, sr_table_z(view, np.mean([r.xy for r in cands], 0))
                                             if cands else 0.0)
         ranked, pull = sheet_reel.rank(cands, poly, pull, d_max, margin)   # drag straight out through the pile edge
@@ -437,7 +446,16 @@ def main(argv=None) -> int:
     uv = K @ q[:3]
     ridge = {k: (round(float(v), 4) if isinstance(v, float) else v) for k, v in vars(chosen).items()
              if k not in ("xy", "across", "notes")}
+    # the highest tarp under the open fingers and the gripper's body: a squash pinch (touch_plan.py --squash) is
+    # allowed only below it (S6c-5)
+    from grasp.sheet_ridge import BODY
+    cx = view.lo[0] + (np.arange(H.shape[1]) + 0.5) * view.cell
+    cy = view.lo[1] + (np.arange(H.shape[0]) + 0.5) * view.cell
+    under = (cx[None, :] - chosen.xy[0]) ** 2 + (cy[:, None] - chosen.xy[1]) ** 2 <= BODY[1] ** 2
+    hu = H[under & np.isfinite(H)]
+    tarp_h = float(hu.max()) if hu.size else float(chosen.height)
     pick = {"chosen": {"name": "sheet", "material": "composite", "conf": 1.0, "isolated": False,
+                       "tarp_h_m": round(tarp_h, 4),
                        "picker": "flat" if flat else "ridge",
                        "grasp_xyz_base": [round(float(chosen.xy[0]), 4), round(float(chosen.xy[1]), 4), round(gz, 4)],
                        "fold_height_m": round(chosen.height, 4), "n_pts": int(len(obj)), "pull": a.pull,
